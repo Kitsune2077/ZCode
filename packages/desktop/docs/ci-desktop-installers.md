@@ -31,12 +31,15 @@
 
 | runner              | 目标        | 产物                                                                   |
 | ------------------- | ----------- | ---------------------------------------------------------------------- |
-| `windows-latest`    | win / x64   | NSIS 安装包 `.exe` + **便携 ZIP**（解压即用，内容等同 `win-unpacked`） |
-| `macos-14`（arm64） | mac / arm64 | `.dmg` + `.zip`                                                        |
+| `windows-2022`      | win / x64   | NSIS 安装包 `.exe` + **便携 ZIP**（解压即用，内容等同 `win-unpacked`） |
+| `macos-15`（arm64） | mac / arm64 | `.dmg` + `.zip`（未签名）                                              |
 | `ubuntu-22.04`      | linux / x64 | `.AppImage`（便携）+ `.deb` + `.rpm` + `.pkg.tar.zst`（pacman）        |
 
 产物目标由 `packages/desktop/electron-builder.config.js` 决定，矩阵只选择平台与架构。
-Intel macOS 需要 `macos-13`，workflow 里保留了注释掉的条目。
+macOS arm64 使用 `macos-15`（Apple Silicon；`macos-14` 在当前 GitHub 配置下报
+"not supported"）。未配置签名证书时产物为未签名 `.dmg` / `.zip`，首次打开会触发
+Gatekeeper 提示；签名与公证见文末「后续可扩展」。Intel macOS 需要 `macos-13`，
+workflow 里保留了注释掉的条目。
 
 ### 便携 ZIP
 
@@ -121,14 +124,16 @@ Release job 用 `render` 汇总成说明正文（平台/架构/产物/大小/SHA
 
 - 已本地实测：`collect`（识别主产物、便携包与 blockmap、计算 sha256、读取飞书 CLI 来源）、
   `render`（表格与说明生成）、workflow YAML 可被 `yaml` 解析且矩阵/env/步骤结构正确。
-- **CI 实测反馈**：首次真实运行中，构建与产物上传三步通过，发布步骤因上面的 artifact 嵌套问题失败；
-  已按上述方式修复（修复本身尚未再跑过 Actions）。
-- **未实测**：workflow 本身没有在 GitHub Actions 上跑过。最可能的失败点，按概率排序：
+- **CI 实测**：Windows / Linux 矩阵已成功产出（2026-11-17 的 Build desktop installers 运行成功）；
+  首次运行暴露的 artifact 嵌套问题已修复。
+- **macOS arm64**：矩阵项使用 `macos-15`，本次改动后尚未在 Actions 实跑；2026-11 曾因 hosted
+  runner 容量不足（"The job was not acquired by Runner of type hosted"）临时停用，恢复后若再次
+  排队失败需重新评估。未签名 `.dmg` / `.zip` 首次打开需手动去隔离（预期行为，不是失败）。
+- **其它未实测风险**：workflow 整体仍建议先手动 `workflow_dispatch` 验证。最可能的失败点：
   1. Linux 的 `rpm` / `pacman` 目标：已安装 `rpm`、`fakeroot`、`libarchive-tools`，但上游工具链要求可能更多；
      若仍失败，可考虑把这两个目标改为按需构建（需要改 electron-builder 配置，属产品决策）。
   2. `pnpm install --frozen-lockfile`：本地通过，若 lockfile 与 manifest 漂移会失败。
-  3. macOS 未签名产物的首次打开提示（预期行为，不是失败）。
-  4. Windows job：`prepare:native-search` 依赖随仓库分发的归档，缺失会失败（本地已验证存在）。
+  3. Windows job：`prepare:native-search` 依赖随仓库分发的归档，缺失会失败（本地已验证存在）。
 - 首次跑之前建议先手动 `workflow_dispatch` 且**不填** `release_tag`，确认三个平台都出产物后再发布。
 
 ## 后续可扩展
