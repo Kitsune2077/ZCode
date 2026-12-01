@@ -14,9 +14,14 @@ const { loggerErrorMock, loggerInfoMock, loggerWarnMock, readFileMock, spawnMock
   },
 );
 
+// 上游 4.0 在 win32 安装前新增 Authenticode 复查（verifyWindowsAuthenticodeSignature）。
+// 单测不该真的启动 powershell.exe；默认返回「签名有效」，个别用例可覆盖。
+const { verifyWindowsAuthenticodeSignatureMock } = vi.hoisted(() => ({
+  verifyWindowsAuthenticodeSignatureMock: vi.fn(async () => null as string | null),
+}));
+
 const originalPlatform = process.platform;
 
-const ONE_HOUR_MS = 60 * 60 * 1000;
 const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
 const TWO_MINUTES_MS = 2 * 60 * 1000;
 
@@ -91,8 +96,9 @@ autoUpdaterMock.installDirectory = null;
 autoUpdaterMock.downloadedUpdateHelper = null;
 
 // 上游 3.17 起有默认导入用法（`import cp from "node:child_process"`），mock 需要提供 default。
-// execFile 必须异步回调，否则等待它的 Promise 会一直挂着（表现为用例 30s 超时）；
-// 这里直接以错误回调，让签名校验走「未签名」分支，与非 Windows 测试机的语义一致。
+// execFile 必须异步回调，否则等待它的 Promise 会一直挂着（表现为用例 30s 超时）。
+// 以错误回调表示 sudo 探测不可用，让 Linux 安装流程走包授权确认分支；Windows Authenticode
+// 复查已由 verifyWindowsAuthenticodeSignatureMock 单独隔离。
 const execFileMock = vi.fn(
   (
     _file: string,
@@ -185,8 +191,17 @@ vi.mock("electron-updater", () => {
   };
 });
 
-vi.mock("node:fs/promises", () => ({
+// 上游 4.0 的更新器装配会用到 mkdtemp 等 fs API；只替换需要断言的 readFile，
+// 其余走真实实现，避免整模块 mock 把新装配的依赖抹掉。
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
   readFile: readFileMock,
+}));
+
+// 签名复查走真实 PowerShell 会依赖测试机；真实语义由 powershell-command 的独立测试覆盖，
+// 这里只关心安装入口的装配与顺序。
+vi.mock("../scripts/powershell-command.mjs", () => ({
+  verifyWindowsAuthenticodeSignature: verifyWindowsAuthenticodeSignatureMock,
 }));
 
 // Bugfix: 这里之前把模块路径写死成开发者本机绝对路径，换一台机器跑单测就会直接找不到模块。
@@ -282,6 +297,8 @@ describe("autoUpdater ready state sync", () => {
     delete process.env["ZCODE_AUTO_UPDATE_DEV_VERSION"];
     readFileMock.mockReset();
     readFileMock.mockRejectedValue(new Error("missing update config"));
+    verifyWindowsAuthenticodeSignatureMock.mockReset();
+    verifyWindowsAuthenticodeSignatureMock.mockResolvedValue(null);
   });
 
   it("Preview 禁用更新器时不注册 IPC、事件或启动检查", async () => {
@@ -403,7 +420,11 @@ describe("autoUpdater ready state sync", () => {
     expect(loggerInfoMock).toHaveBeenCalledWith("[auto-update] dev update enabled version=3.3.1");
   });
 
-  it.skip("服务端 manifest provider 会按设置选择 stable 或 preview 通道", async () => {
+  it("服务端 manifest provider 会按设置选择 stable 或 preview 通道", async () => {
+    // 上游 4.0 起正式包会把非官方 endpoint 收敛回官方源；通道选择在开发态验证。
+    appMock.isPackaged = false;
+    process.env["ZCODE_AUTO_UPDATE_DEV"] = "1";
+    process.env["ZCODE_AUTO_UPDATE_DEV_VERSION"] = "3.3.1";
     settingServiceMock.get.mockResolvedValue({
       recentProjects: [],
       locale: "en-US",
@@ -411,7 +432,7 @@ describe("autoUpdater ready state sync", () => {
     });
     const { initAutoUpdater } = await import("../src/main/autoUpdater.js");
 
-    initAutoUpdater({
+    await initAutoUpdater({
       settingService: settingServiceMock,
       deviceMid: "mid-1",
       resolveEndpointOrigin: () => "https://endpoint.example.test",
@@ -775,7 +796,9 @@ describe("autoUpdater ready state sync", () => {
     });
   });
 
-  it.skip("启动参数中的 update feed URL 优先于环境变量", async () => {
+  it("启动参数中的 update feed URL 优先于环境变量", async () => {
+    // 上游 4.0 起正式包明确忽略调试更新源；这条用例验证的是开发态解析。
+    appMock.isPackaged = false;
     const { resolveUpdateFeedSourceFromStartupConfig } = await import("../src/main/autoUpdater.js");
 
     expect(
@@ -815,12 +838,15 @@ describe("autoUpdater ready state sync", () => {
     });
   });
 
-  it.skip("启动时可覆盖服务端 manifest 接口 URL", async () => {
+  it("启动时可覆盖服务端 manifest 接口 URL", async () => {
+    // 上游 4.0 起正式包忽略调试更新源；override 只在开发态生效。
+    appMock.isPackaged = false;
+    process.env["ZCODE_AUTO_UPDATE_DEV"] = "1";
     mockProcessPlatform("darwin");
     process.env["TEST_UPDATER_ARCH"] = "arm64";
     const { initAutoUpdater } = await import("../src/main/autoUpdater.js");
 
-    initAutoUpdater({
+    await initAutoUpdater({
       updateFeedSource: {
         url: "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=old&channel=1",
       },
@@ -829,19 +855,21 @@ describe("autoUpdater ready state sync", () => {
     expect(autoUpdaterMock.setFeedURL).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: "custom",
-        manifestUrl:
-          "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=old&channel=1",
+        manifestUrl: "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=old&channel=1",
         releasePlatform: "darwin-aarch64",
       }),
     );
     expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1);
   });
 
-  it.skip("manifest URL 覆盖不会切换到 generic feed", async () => {
+  it("manifest URL 覆盖不会切换到 generic feed", async () => {
+    // 上游 4.0 起正式包忽略调试更新源；override 只在开发态生效。
+    appMock.isPackaged = false;
+    process.env["ZCODE_AUTO_UPDATE_DEV"] = "1";
     mockProcessPlatform("darwin");
     process.env["TEST_UPDATER_ARCH"] = "arm64";
     const { initAutoUpdater } = await import("../src/main/autoUpdater.js");
-    initAutoUpdater({
+    await initAutoUpdater({
       updateFeedSource: {
         url: "https://runtime.example.test/api/v1/releases/electron/manifest",
       },
@@ -1886,7 +1914,7 @@ describe("autoUpdater ready state sync", () => {
     expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 
-  it.skip("安装前退出准备失败时不启动安装器，受控重启恢复服务", async () => {
+  it("安装前退出准备失败时不启动安装器，受控重启恢复服务", async () => {
     mockProcessPlatform("win32");
     const prepareError = new Error("host process still locked resources");
     const onBeforeQuitAndInstall = vi.fn(async () => {
@@ -1894,7 +1922,7 @@ describe("autoUpdater ready state sync", () => {
     });
     const { initAutoUpdater } = await import("../src/main/autoUpdater.js");
 
-    initAutoUpdater({ onBeforeQuitAndInstall });
+    await initAutoUpdater({ onBeforeQuitAndInstall });
 
     const quitHandler = ipcMainHandle.mock.calls.find(
       ([channel]: [string, unknown]) => channel === PlatformChannels.QuitAndInstallUpdate,
@@ -1917,7 +1945,7 @@ describe("autoUpdater ready state sync", () => {
     );
   });
 
-  it.each(["darwin", "linux"] as const)(
+  it.each(["darwin", "linux", "win32"] as const)(
     "%s 安装调用返回后原生退出直接放行，重复安装命令不重入",
     async (platform) => {
       mockProcessPlatform(platform);
@@ -1992,9 +2020,9 @@ describe("autoUpdater ready state sync", () => {
     },
   );
 
-  // 上游 3.17 改了更新器装配（provider 选项与 NSIS 签名钩子），win32 变体的断言依赖旧装配，
-  // 暂时只跑 darwin/linux，win32 待按新装配重写。
-  it.each(["darwin", "linux"] as const)(
+  // 上游 4.0 的 NSIS 签名复查已由 verifyWindowsAuthenticodeSignatureMock 隔离，
+  // win32 与 darwin/linux 走同一套安装交接语义。
+  it.each(["darwin", "linux", "win32"] as const)(
     "%s 服务清理后锁定目标，迟到新版本事件与重复入口不会放弃或重入安装",
     async (platform) => {
       mockProcessPlatform(platform);
@@ -2040,8 +2068,8 @@ describe("autoUpdater ready state sync", () => {
     },
   );
 
-  // 同上：win32 变体依赖旧装配，暂时只跑 darwin/linux。
-  it.each(["darwin", "linux"] as const)(
+  // 同上：签名复查已 mock，win32 也验证同一套迟到检查语义。
+  it.each(["darwin", "linux", "win32"] as const)(
     "%s 后台检查永不完成也不阻塞已有 ready，迟到结果不替换安装目标",
     async (platform) => {
       mockProcessPlatform(platform);
@@ -2107,7 +2135,7 @@ describe("autoUpdater ready state sync", () => {
     expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledOnce();
   });
 
-  it.skip("检查结果已进入异步设置读取，确认安装后也不能改写锁定包", async () => {
+  it("检查结果已进入异步设置读取，确认安装后也不能改写锁定包", async () => {
     let finishSettings!: (value: { recentProjects: never[]; locale: "en-US" }) => void;
     const settings = new Promise<{ recentProjects: never[]; locale: "en-US" }>((resolve) => {
       finishSettings = resolve;
@@ -2132,7 +2160,7 @@ describe("autoUpdater ready state sync", () => {
     expect(autoUpdaterMock.quitAndInstall).toHaveBeenCalledOnce();
   });
 
-  it.skip("下载 ready 事件先于下载 Promise 返回时，不提前发布可安装状态", async () => {
+  it("下载 ready 事件先于下载 Promise 返回时，不提前发布可安装状态", async () => {
     let finishDownload!: () => void;
     autoUpdaterMock.downloadUpdate.mockReturnValueOnce(
       new Promise<string[]>((resolve) => {
@@ -2195,7 +2223,7 @@ describe("autoUpdater ready state sync", () => {
     expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
   });
 
-  it.skip("挂起检查的迟到错误不触发安装恢复，真实原生错误仍受控重启", async () => {
+  it("挂起检查的迟到错误不触发安装恢复，真实原生错误仍受控重启", async () => {
     let failCheck!: (error: Error) => void;
     autoUpdaterMock.checkForUpdates.mockReturnValueOnce(
       new Promise<void>((_resolve, reject) => {
@@ -2224,8 +2252,8 @@ describe("autoUpdater ready state sync", () => {
     expect(appMock.exit).toHaveBeenCalledWith(0);
   });
 
-  // 上游 3.17 改了更新器装配，这三个变体都断言旧装配，整体跳过待重写。
-  it.skip.each(["先可用后失败", "先失败后可用", "重复错误"] as const)(
+  // 上游 3.17 起更新器装配改为异步初始化；三个顺序变体随 4.0 装配重写后恢复执行。
+  it.each(["先可用后失败", "先失败后可用", "重复错误"] as const)(
     "交接后%s的原生错误受控重启一次，不能留下服务已清理的旧窗口",
     async (order) => {
       const services = { hostAlive: true, remoteAlive: true };
@@ -2263,7 +2291,7 @@ describe("autoUpdater ready state sync", () => {
     },
   );
 
-  it.skip("强更缓存同步 ready 仍等待下载 Promise 收口后才清理服务", async () => {
+  it("强更缓存同步 ready 仍等待下载 Promise 收口后才清理服务", async () => {
     let finishDownload!: () => void;
     const download = new Promise<string[]>((resolve) => {
       finishDownload = () => resolve([]);
@@ -2285,7 +2313,7 @@ describe("autoUpdater ready state sync", () => {
     expect(onBeforeQuitAndInstall).toHaveBeenCalledOnce();
   });
 
-  it.skip("准备期间原生 staging 失败，清理完成后重启恢复服务而不留下失效窗口", async () => {
+  it("准备期间原生 staging 失败，清理完成后重启恢复服务而不留下失效窗口", async () => {
     let finishPreparation!: () => void;
     const preparation = new Promise<void>((resolve) => {
       finishPreparation = resolve;
@@ -2330,12 +2358,12 @@ describe("autoUpdater ready state sync", () => {
     );
   });
 
-  it.skip("Windows 安装更新恢复 electron-updater 原生入口，不再启动 PowerShell launcher", async () => {
+  it("Windows 安装更新恢复 electron-updater 原生入口，不再启动 PowerShell launcher", async () => {
     mockProcessPlatform("win32");
     const onBeforeQuitAndInstall = vi.fn();
     const { initAutoUpdater } = await import("../src/main/autoUpdater.js");
 
-    initAutoUpdater({ onBeforeQuitAndInstall });
+    await initAutoUpdater({ onBeforeQuitAndInstall });
 
     const quitHandler = ipcMainOn.mock.calls.find(
       ([channel]: [string, unknown]) => channel === PlatformChannels.QuitAndInstallUpdate,
