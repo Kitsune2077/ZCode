@@ -115,6 +115,10 @@ DeepSeek Harness 的"锁定运行时 + 锁定库 + 校验 + 可离线预置"思�
 
 - **CPython**：python-build-standalone（PSF-2.0），release / 资产名 / sha256 钉死在
   `scripts/python-runtime-lock.json`；当前 `3.12.16`（release `20261110`）。
+- **macOS 符号链接**：install_only 归档的 `bin/python3`、`bin/2to3` 等做成指向解包临时
+  目录的**绝对**链接。prepare 阶段会把指向归档内部的绝对链接改写为相对链接；否则临时目录
+  清理后随包 `runtime/bin/python3` 悬空、无法执行，打包 afterPack 的 sourcemap 清理也会因
+  `stat` 悬空链接 ENOENT 失败。
 - **wheel**：包名 + 版本 + 每平台 sha256 全部锁定（含传递依赖，约 20~22 个/平台）；
   `pip download --require-hashes` 下载后逐字节复核，`pip install --no-deps` 安装锁定文件，
   不做运行时版本解析。

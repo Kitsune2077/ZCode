@@ -1,4 +1,13 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -47,6 +56,30 @@ describe("packaged sourcemap cleanup", () => {
       expect(readFileSync(cssFile, "utf8")).toBe(".x{color:red}");
       expect(readFileSync(jsonFile, "utf8")).toBe('{"sourceMappingURL":"keep"}');
       expect(existsSync(mapFile)).toBe(false);
+    } finally {
+      rmSync(rootDir, { force: true, recursive: true });
+    }
+  });
+
+  // 随包 Python 的 extraResources 可能含符号链接；悬空链接不能让 afterPack 清理整段失败。
+  it.skipIf(process.platform === "win32")("遇到悬空符号链接时跳过而不是 stat 失败", () => {
+    const rootDir = mkdtempSync(resolve(tmpdir(), "zcode-sourcemap-cleanup-symlink-"));
+    try {
+      const binDir = resolve(rootDir, "bin");
+      mkdirSync(binDir, { recursive: true });
+      const danglingLink = resolve(binDir, "python3");
+      symlinkSync(resolve(binDir, "missing-target"), danglingLink);
+      const jsFile = resolve(rootDir, "index.js");
+      writeFileSync(jsFile, "console.log('ok');\n//# sourceMappingURL=index.js.map\n");
+
+      expect(stripSourceMappingUrlCommentsInDirectory(rootDir)).toEqual({
+        filesChanged: 1,
+        referencesRemoved: 1,
+      });
+      expect(() => removeSourceMapFilesInDirectory(rootDir)).not.toThrow();
+      expect(readFileSync(jsFile, "utf8")).toBe("console.log('ok');\n");
+      // existsSync 会跟随链接目标（悬空时为 false），用 lstat 确认链接本身仍在。
+      expect(() => lstatSync(danglingLink)).not.toThrow();
     } finally {
       rmSync(rootDir, { force: true, recursive: true });
     }

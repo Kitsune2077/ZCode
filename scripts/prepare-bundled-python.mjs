@@ -35,12 +35,16 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import {
@@ -113,7 +117,14 @@ function parseWheelFilename(filename) {
 
 function resolveRuntimePaths(target, pythonVersion) {
   const pythonTag = `python${pythonVersion.split(".").slice(0, 2).join(".")}`;
-  const outputDir = join(rootDir, "packages", "desktop", "bundled-tools", target.key, TOOL_BASENAME);
+  const outputDir = join(
+    rootDir,
+    "packages",
+    "desktop",
+    "bundled-tools",
+    target.key,
+    TOOL_BASENAME,
+  );
   const runtimeDir = join(outputDir, "runtime");
   const sitePackages =
     target.os === "win32"
@@ -122,9 +133,7 @@ function resolveRuntimePaths(target, pythonVersion) {
   const interpreter =
     target.os === "win32" ? join(runtimeDir, "python.exe") : join(runtimeDir, "bin", "python3");
   const sitePackagesRelative =
-    target.os === "win32"
-      ? `runtime/Lib/site-packages`
-      : `runtime/lib/${pythonTag}/site-packages`;
+    target.os === "win32" ? `runtime/Lib/site-packages` : `runtime/lib/${pythonTag}/site-packages`;
   return { outputDir, runtimeDir, sitePackages, sitePackagesRelative, interpreter };
 }
 
@@ -231,8 +240,53 @@ async function stageInterpreter({ asset, release, workDir, runtimeDir, target })
   }
   mkdirSync(runtimeDir, { recursive: true });
   cpSync(extractedRoot, runtimeDir, { recursive: true });
+  relativizeInternalSymlinks(runtimeDir, extractedRoot);
   console.log(`    [extract] ${basename(extractedRoot)} -> ${runtimeDir}`);
   return { assetUrl, archiveSha256: asset.sha256 };
+}
+
+/**
+ * python-build-standalone 的 install_only 归档把 bin/python3、bin/2to3 等做成指向
+ * 构建时绝对路径（解包临时目录）的符号链接。cpSync 会把绝对链接原样带进随包目录，
+ * 临时目录清理后这些入口全部悬空：macOS 上 `runtime/bin/python3` 直接无法执行，
+ * 打包阶段 afterPack 的 sourcemap 清理还会在 stat 悬空链接时 ENOENT 失败。
+ * 只把指向归档内部的绝对链接改写为相对链接（随包目录整体可重定位），外部链接不动。
+ */
+function relativizeInternalSymlinks(rootDir, sourceRoot) {
+  // mkdtemp 返回 /var/folders/...，而归档里的链接目标可能写成 /private/var/folders/...
+  // （macOS /var 是指向 /private/var 的符号链接）。先规范化两边再判断是否同源。
+  const canonicalSourceRoot = realpathSync(sourceRoot);
+  const rewrite = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const entryPath = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = readlinkSync(entryPath);
+        if (!isAbsolute(target)) continue;
+        let canonicalTarget;
+        try {
+          canonicalTarget = realpathSync(target);
+        } catch {
+          continue;
+        }
+        const targetWithinSource = relative(canonicalSourceRoot, canonicalTarget);
+        if (
+          targetWithinSource.length === 0 ||
+          targetWithinSource.startsWith("..") ||
+          isAbsolute(targetWithinSource)
+        ) {
+          continue;
+        }
+        const relativeTarget = relative(dirname(entryPath), join(rootDir, targetWithinSource));
+        unlinkSync(entryPath);
+        symlinkSync(relativeTarget, entryPath);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        rewrite(entryPath);
+      }
+    }
+  };
+  rewrite(rootDir);
 }
 
 function assertBundledPip(interpreter) {
@@ -288,19 +342,28 @@ function stageWheels({ pipPython, pipPlatform, platformWheels, requirementsPath,
   runCommand(
     pipPython,
     [
-      "-m", "pip", "download",
+      "-m",
+      "pip",
+      "download",
       "--only-binary=:all:",
-      "--platform", pipPlatform,
-      "--python-version", "3.12",
-      "--implementation", "cp",
-      "--abi", "cp312",
+      "--platform",
+      pipPlatform,
+      "--python-version",
+      "3.12",
+      "--implementation",
+      "cp",
+      "--abi",
+      "cp312",
       "--require-hashes",
       "--no-cache-dir",
-      "--dest", wheelsDir,
+      "--dest",
+      wheelsDir,
       // 与 --require-hashes 组合使用时 pip 要求索引声明走 -i；
       // 镜像完整镜像了 pypi.org 的 wheel 与元数据。
-      "--index-url", index,
-      "-r", requirementsPath,
+      "--index-url",
+      index,
+      "-r",
+      requirementsPath,
     ],
     // stdio: inherit——pip 的报错必须原样进 job 日志；pipe 会吞掉失败原因。
     { stdio: "inherit" },
@@ -312,7 +375,9 @@ function stageWheels({ pipPython, pipPlatform, platformWheels, requirementsPath,
     if (!expected) throw new Error(`[prepare-python] 下载到锁文件之外的 wheel：${file}`);
     const actual = sha256File(join(wheelsDir, file));
     if (actual !== expected) {
-      throw new Error(`[prepare-python] wheel sha256 不匹配：${file}\n  期望 ${expected}\n  实际 ${actual}`);
+      throw new Error(
+        `[prepare-python] wheel sha256 不匹配：${file}\n  期望 ${expected}\n  实际 ${actual}`,
+      );
     }
   }
   const missing = Object.keys(platformWheels).filter((file) => !downloaded.includes(file));
@@ -330,7 +395,9 @@ function installWheels({ pipPython, pipPlatform, wheelsDir, sitePackages }) {
   runCommand(
     pipPython,
     [
-      "-m", "pip", "install",
+      "-m",
+      "pip",
+      "install",
       "--no-index",
       "--no-deps",
       "--no-compile",
@@ -341,11 +408,16 @@ function installWheels({ pipPython, pipPlatform, wheelsDir, sitePackages }) {
       // 宿主装 win_amd64 轮子；本机 A/B 对照实验：不加 --platform 失败、加上成功）。
       // --platform 与 --target/--no-deps 组合受支持；轮子已本地下载，--no-index 不触网。
       "--only-binary=:all:",
-      "--platform", pipPlatform,
-      "--python-version", "3.12",
-      "--implementation", "cp",
-      "--abi", "cp312",
-      "--target", sitePackages,
+      "--platform",
+      pipPlatform,
+      "--python-version",
+      "3.12",
+      "--implementation",
+      "cp",
+      "--abi",
+      "cp312",
+      "--target",
+      sitePackages,
       ...wheels,
     ],
     // stdio: inherit——pip 的报错必须原样进 job 日志；pipe 会吞掉失败原因。
@@ -423,10 +495,16 @@ function verifyImports({ interpreter, sitePackages, target }) {
       env: { ...process.env, PYTHONPATH: sitePackages, PYTHONNOUSERSITE: "1" },
     });
     if (result.error) {
-      throw new Error(`[prepare-python] 无法启动内置解释器校验 import ${name}：${result.error.message}`);
+      throw new Error(
+        `[prepare-python] 无法启动内置解释器校验 import ${name}：${result.error.message}`,
+      );
     }
     if (result.status !== 0) {
-      const detail = (result.stderr || result.stdout || "").trim().split(/\r?\n/).slice(-6).join(" | ");
+      const detail = (result.stderr || result.stdout || "")
+        .trim()
+        .split(/\r?\n/)
+        .slice(-6)
+        .join(" | ");
       // macOS 的 install_only 归档是 relocatable 构建，site-packages 是否进入 sys.path
       // 取决于前缀重定位；失败时把 sys.path、purelib 与安装目录内容打印出来，避免盲猜。
       const probe = spawnSync(
@@ -461,9 +539,9 @@ function stageLicenses({ runtimeDir, sitePackages, outputDir }) {
 
   const recorded = [];
   // CPython 归档里叫 LICENSE.txt；不同平台归档可能是 LICENSE / LICENCE，按候选依次找。
-  const cpythonLicense = ["LICENSE.txt", "LICENSE", "LICENCE"].map((name) =>
-    join(runtimeDir, name),
-  ).find((candidate) => existsSync(candidate));
+  const cpythonLicense = ["LICENSE.txt", "LICENSE", "LICENCE"]
+    .map((name) => join(runtimeDir, name))
+    .find((candidate) => existsSync(candidate));
   if (cpythonLicense) {
     cpSync(cpythonLicense, join(licensesDir, "CPython-LICENSE.txt"));
     recorded.push({ component: "CPython", file: "CPython-LICENSE.txt" });
@@ -566,16 +644,30 @@ async function main() {
     verifyImports({ interpreter, sitePackages, target });
 
     const licenseRecords = stageLicenses({ runtimeDir, sitePackages, outputDir });
-    writeBundleMeta({ metaPath, lock, target, licenseRecords, wheels: Object.keys(platformWheels) });
-    console.log(`    [licenses] ${licenseRecords.length} 份许可原文 -> ${join(outputDir, "licenses")}`);
+    writeBundleMeta({
+      metaPath,
+      lock,
+      target,
+      licenseRecords,
+      wheels: Object.keys(platformWheels),
+    });
+    console.log(
+      `    [licenses] ${licenseRecords.length} 份许可原文 -> ${join(outputDir, "licenses")}`,
+    );
 
-    writeFileSync(join(outputDir, "python3"), pythonShimBody(target, sitePackagesRelative), { mode: 0o755 });
-    writeFileSync(join(outputDir, "python"), pythonShimBody(target, sitePackagesRelative), { mode: 0o755 });
+    writeFileSync(join(outputDir, "python3"), pythonShimBody(target, sitePackagesRelative), {
+      mode: 0o755,
+    });
+    writeFileSync(join(outputDir, "python"), pythonShimBody(target, sitePackagesRelative), {
+      mode: 0o755,
+    });
     if (target.os === "win32") {
       writeFileSync(join(outputDir, "python3.cmd"), pythonCmdShimBody(sitePackagesRelative));
       writeFileSync(join(outputDir, "python.cmd"), pythonCmdShimBody(sitePackagesRelative));
     }
-    console.log(`    [shim]  python3${target.os === "win32" ? " + python3.cmd" : ""} -> ${outputDir}`);
+    console.log(
+      `    [shim]  python3${target.os === "win32" ? " + python3.cmd" : ""} -> ${outputDir}`,
+    );
     console.log(`    [done]  ${wheelCount} 个包（${REQUIRED_IMPORTS.length} 项导入断言通过）`);
   } finally {
     try {

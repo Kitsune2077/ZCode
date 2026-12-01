@@ -1,11 +1,11 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -31,7 +31,13 @@ function walkFiles(rootDir, visitor) {
 
   for (const entry of readdirSync(rootDir)) {
     const entryPath = resolve(rootDir, entry);
-    const stat = statSync(entryPath);
+    // 用 lstat 而不是 stat：随包 Python 等 extraResources 可能含悬空符号链接，
+    // stat 会跟随链接目标并 ENOENT，让整个打包在 afterPack 阶段失败。
+    // sourcemap 清理只处理真实文件，符号链接本身不读不写，直接跳过。
+    const stat = lstatSync(entryPath);
+    if (stat.isSymbolicLink()) {
+      continue;
+    }
     if (stat.isDirectory()) {
       walkFiles(entryPath, visitor);
       continue;
