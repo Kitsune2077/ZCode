@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SKILL_SYNC_SIZE_LIMIT_ERROR_CODE } from "@zcode/shared";
 import type { ISkillSyncService } from "@zcode/services";
-import {
-  SkillZipImportDialog,
-  isZipFilePath,
-} from "../src/settings/SkillZipImportDialog.js";
+import { SkillZipImportDialog, isZipFilePath } from "../src/settings/SkillZipImportDialog.js";
 import enUS from "../src/i18n/locales/en-US.js";
 import zhCN from "../src/i18n/locales/zh-CN.js";
 
-const selectFileMock = vi.fn(async () => null);
+// 上游 3.17 起不再提供 @testing-library/react；这里用 react-dom/client + act 覆盖同样的
+// 渲染与交互（点击、异步收口、卸载），保持 fork 的 ZIP 导入回归守卫继续可执行。
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const selectFileMock = vi.fn(async () => null as string | null);
 
 vi.mock("@/components/ui/button.js", () => ({
   Button: ({ children, ...props }: { children: unknown; [key: string]: unknown }) =>
@@ -70,8 +71,16 @@ vi.mock("@/i18n/IntlProvider.js", () => ({
   }),
 }));
 
-afterEach(() => {
-  cleanup();
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+afterEach(async () => {
+  if (root) {
+    await act(async () => root?.unmount());
+  }
+  root = null;
+  container?.remove();
+  container = null;
   dialogPropsCapture.length = 0;
   selectFileMock.mockReset();
   selectFileMock.mockResolvedValue(null);
@@ -79,42 +88,54 @@ afterEach(() => {
 
 function createSkillSyncServiceStub(): ISkillSyncService {
   return {
-    listLocalUserSkillCandidates: vi.fn(async () => ({
-      maxArchiveBytes: 1024 * 1024,
-      candidates: [],
-    })),
-    listRemoteUserSkillStatuses: vi.fn(async () => ({ statuses: [] })),
-    exportSkillsArchive: vi.fn(async () => ({
-      archive: new Uint8Array(),
-      archiveBytes: 0,
-      skills: [],
-    })),
-    checkRemoteUserSkillWriteAccess: vi.fn(async () => ({
-      ok: true,
-      path: "/home/dev/.zcode/skills",
-    })),
-    importSkillsArchive: vi.fn(async () => ({ results: [] })),
     importSkillsZipArchive: vi.fn(async () => ({ results: [] })),
-  };
+  } as unknown as ISkillSyncService;
 }
 
-function renderDialog(overrides: {
-  skillSyncService?: ISkillSyncService;
-  onImported?: () => Promise<void> | void;
-  onOpenChange?: (open: boolean) => void;
-} = {}) {
+function dialogText(): string {
+  return container?.textContent ?? "";
+}
+
+async function clickByText(text: string): Promise<void> {
+  const button = Array.from(container?.querySelectorAll("button") ?? []).find((candidate) =>
+    candidate.textContent?.includes(text),
+  );
+  if (!button) throw new Error(`Button not found: ${text}`);
+  await act(async () => {
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+async function waitForText(text: string): Promise<void> {
+  await vi.waitFor(() => {
+    expect(dialogText()).toContain(text);
+  });
+}
+
+async function renderDialog(
+  overrides: {
+    skillSyncService?: ISkillSyncService;
+    onImported?: () => Promise<void> | void;
+    onOpenChange?: (open: boolean) => void;
+  } = {},
+) {
   const skillSyncService = overrides.skillSyncService ?? createSkillSyncServiceStub();
   const onImported = overrides.onImported ?? vi.fn(async () => undefined);
   const onOpenChange = overrides.onOpenChange ?? vi.fn();
-  const view = render(
-    createElement(SkillZipImportDialog, {
-      open: true,
-      onOpenChange,
-      skillSyncService,
-      onImported,
-    }),
-  );
-  return { view, skillSyncService, onImported, onOpenChange };
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root?.render(
+      createElement(SkillZipImportDialog, {
+        open: true,
+        onOpenChange,
+        skillSyncService,
+        onImported,
+      }),
+    );
+  });
+  return { skillSyncService, onImported, onOpenChange };
 }
 
 describe("isZipFilePath", () => {
@@ -154,25 +175,23 @@ describe("SkillZipImportDialog", () => {
 
   it("treats cancelling the file picker as a no-op", async () => {
     selectFileMock.mockResolvedValue(null);
-    const { skillSyncService } = renderDialog();
+    const { skillSyncService } = await renderDialog();
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
+    await clickByText("Choose ZIP file");
+    await vi.waitFor(() => {
       expect(selectFileMock).toHaveBeenCalledTimes(1);
     });
 
     expect(skillSyncService.importSkillsZipArchive).not.toHaveBeenCalled();
-    expect(screen.getByText("Choose ZIP file")).toBeTruthy();
+    expect(dialogText()).toContain("Choose ZIP file");
   });
 
   it("rejects non-zip selections without calling the service", async () => {
     selectFileMock.mockResolvedValue("/tmp/skills.tar.gz");
-    const { skillSyncService } = renderDialog();
+    const { skillSyncService } = await renderDialog();
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
-      expect(screen.getByText("Please choose a .zip archive.")).toBeTruthy();
-    });
+    await clickByText("Choose ZIP file");
+    await waitForText("Please choose a .zip archive.");
 
     expect(skillSyncService.importSkillsZipArchive).not.toHaveBeenCalled();
   });
@@ -192,31 +211,27 @@ describe("SkillZipImportDialog", () => {
       ],
     }));
     const onImported = vi.fn(async () => undefined);
-    renderDialog({ skillSyncService, onImported });
+    await renderDialog({ skillSyncService, onImported });
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
-      expect(screen.getByText("Skill import complete.")).toBeTruthy();
-    });
+    await clickByText("Choose ZIP file");
+    await waitForText("Skill import complete.");
 
     expect(skillSyncService.importSkillsZipArchive).toHaveBeenCalledWith({
       filePath: "/tmp/skills.zip",
     });
     expect(onImported).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Imported")).toBeTruthy();
-    expect(screen.getByText("Skipped")).toBeTruthy();
+    expect(dialogText()).toContain("Imported");
+    expect(dialogText()).toContain("Skipped");
   });
 
   it("hints an empty archive when no skill directories were found", async () => {
     selectFileMock.mockResolvedValue("/tmp/empty.zip");
     const skillSyncService = createSkillSyncServiceStub();
     skillSyncService.importSkillsZipArchive = vi.fn(async () => ({ results: [] }));
-    renderDialog({ skillSyncService });
+    await renderDialog({ skillSyncService });
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
-      expect(screen.getByText("No skill directories were found.")).toBeTruthy();
-    });
+    await clickByText("Choose ZIP file");
+    await waitForText("No skill directories were found.");
   });
 
   it("blocks closing while an import is in flight", async () => {
@@ -230,21 +245,19 @@ describe("SkillZipImportDialog", () => {
         }),
     );
     const onOpenChange = vi.fn();
-    renderDialog({ skillSyncService, onOpenChange });
+    await renderDialog({ skillSyncService, onOpenChange });
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
-      expect(screen.getByText("Importing skills...")).toBeTruthy();
-    });
+    await clickByText("Choose ZIP file");
+    await waitForText("Importing skills...");
 
     const dialog = dialogPropsCapture.at(-1);
     (dialog?.onOpenChange as (open: boolean) => void)?.(false);
     expect(onOpenChange).not.toHaveBeenCalled();
 
-    resolveImport({ results: [] });
-    await waitFor(() => {
-      expect(screen.getByText("Skill import complete.")).toBeTruthy();
+    await act(async () => {
+      resolveImport({ results: [] });
     });
+    await waitForText("Skill import complete.");
   });
 
   it("returns to the pick step and shows the error when the import fails", async () => {
@@ -253,13 +266,11 @@ describe("SkillZipImportDialog", () => {
     skillSyncService.importSkillsZipArchive = vi.fn(async () => {
       throw new Error("boom");
     });
-    renderDialog({ skillSyncService });
+    await renderDialog({ skillSyncService });
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
-      expect(screen.getByText("boom")).toBeTruthy();
-    });
-    expect(screen.getByText("Choose ZIP file")).toBeTruthy();
+    await clickByText("Choose ZIP file");
+    await waitForText("boom");
+    expect(dialogText()).toContain("Choose ZIP file");
   });
 
   it("localizes structured size limit errors", async () => {
@@ -275,15 +286,9 @@ describe("SkillZipImportDialog", () => {
         },
       });
     });
-    renderDialog({ skillSyncService });
+    await renderDialog({ skillSyncService });
 
-    fireEvent.click(screen.getByText("Choose ZIP file"));
-    await waitFor(() => {
-      expect(
-        screen.getByText(
-          "Sync failed: the archive is about 53.6 MiB, exceeding the 20 MiB limit.",
-        ),
-      ).toBeTruthy();
-    });
+    await clickByText("Choose ZIP file");
+    await waitForText("Sync failed: the archive is about 53.6 MiB, exceeding the 20 MiB limit.");
   });
 });

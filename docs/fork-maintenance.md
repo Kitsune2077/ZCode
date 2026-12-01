@@ -125,25 +125,25 @@ git config --get rerere.enabled      # 应输出 true
 
 ## 定制域与就地改写点
 
-统计口径：`git diff --numstat origin/main main` 中「有删除行」的文件（真正改动了上游逻辑）。
+统计口径：`git diff --numstat origin/upstream-mirror main` 中「有删除行」的文件（真正改动了上游逻辑）。
 
-| 定制域 | 就地改写 | 形态与风险 |
-| --- | --- | --- |
-| NewAPI 自建网关接入 | 少量插入点（`test-ids`、`channels`/`platform` 类型导入、`SettingsPage`、`WorkspaceSidebarFooter`、`node.ts`） | 主体 17 个新文件；插入点都是「追加一行」，冲突好解 |
-| 便携数据目录 / data 目录约定 | `desktopDataBaseDirBootstrap.ts`、`desktopChromiumHardwareAccelerationBootstrap.ts`（各 <10 行删除） | 主体是新增 `desktopPortableHome.ts`（纯新增）；插入点在启动早期链路，改这里要重跑验收场景 |
-| 外部会话导入 / 会话迁移 | `useClaudeSessionMigration.ts`（-81）、`skillSyncService.ts`（-70）、`persistImportedClaudeTask.ts`（-25） | **风险最高**：这三个是上游函数体就地改造；上游若重写这些流程会正面冲突 |
-| 自动更新 / 更新源 | `autoUpdater.ts`（-8 +178）、`manifestUpdateProvider.ts`、`electron-builder.config.js` | 以新增 provider 文件为主，`autoUpdater.ts` 的改动集中在一个 decide 分支 |
-| composer 速率指标 | `V4ComposerToolbar.tsx`、`UsageStatsSection.tsx`、`usage-stats.ts`（各 1~3 行删除） | 新增 `V4ComposerUsageStats.tsx` + `usageStatusBarModel.ts`；插入点很小 |
-| PowerShell 7 集成终端 | `cwd-capture.ts`（-4）、`bash-shell-snapshot.ts`、`guarded/command.ts`、`integratedTerminalShells.ts` | 上游若重写 shell 探测链路会冲突；改完要跑 `systemService` / `exec` 相关测试 |
-| 模型 Provider 定制 | `ProviderTemplatePicker.tsx`（-62）、`ProviderCardSections.tsx`（-12） | 与 NewAPI 联动，上游改 provider 卡片时需手工合 |
-| 侧栏 / 设置页插入点 | `WorkspaceSidebarFooter.tsx`（-7）、`WorkspaceSidebarFooterUsageSummary.tsx`（-26）、`SettingsPage.tsx`（-1）、`WelcomeScreen.tsx`（-1）、`settingsPageConfig.ts`（-6） | 上游频繁重构这两块（如 `project-sidebar/` 搬迁）；原则：**取上游结构，再把我们的插入点加回** |
-| Lark CLI 插件 | 无就地改写（纯新增目录 + 构建脚本登记） | 零冲突风险，可作为「新增优先」的样板 |
-| 构建 / CI / 工程策略 | `package.json`（版本 + `verify:pre-push`）、`.husky/pre-push`、`.gitattributes`、`.oxfmtrc.json`、`scripts/dev-desktop-env.mjs`、`scripts/spawn-command.mjs`、`scripts/mise-toolchain-env.mjs` | 版本号与 `verify:pre-push` 每次都会冲突，解法固定（取上游版本号；pre-push 保留「不跑单测」） |
-| 架构门禁豁免 | `architecture-policy.yaml` | 纯追加清单，两侧都保留即可（rerere 最擅长的场景） |
-| 其它零星 | `localUsageEvidence.ts`、`zcodeAgentProcessManager.ts`、i18n 词条、若干测试文件 | 多为小规模适配 |
+| 定制域                       | 就地改写                                                                                                                                                                                       | 形态与风险                                                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| NewAPI 自建网关接入          | 少量插入点（`test-ids`、`channels`/`platform` 类型导入、`SettingsPage`、`WorkspaceSidebarFooter`、`node.ts`）                                                                                  | 主体 17 个新文件；插入点都是「追加一行」，冲突好解                                           |
+| 便携数据目录 / data 目录约定 | `desktopDataBaseDirBootstrap.ts`、`desktopChromiumHardwareAccelerationBootstrap.ts`（各 <10 行删除）                                                                                           | 主体是新增 `desktopPortableHome.ts`（纯新增）；插入点在启动早期链路，改这里要重跑验收场景    |
+| 外部会话导入 / 会话迁移      | `useClaudeSessionMigration.ts`（-81）、`skillSyncService.ts`（-70）、`persistImportedClaudeTask.ts`（-25）                                                                                     | **风险最高**：这三个是上游函数体就地改造；上游若重写这些流程会正面冲突                       |
+| 自动更新 / 更新源            | `autoUpdater.ts`（-8 +178）、`manifestUpdateProvider.ts`、`electron-builder.config.js`                                                                                                         | 以新增 provider 文件为主，`autoUpdater.ts` 的改动集中在一个 decide 分支                      |
+| composer 速率指标            | `V4ComposerToolbar.tsx`、`UsageStatsSection.tsx`、`usage-stats.ts`（各 1~3 行删除）                                                                                                            | 新增 `V4ComposerUsageStats.tsx` + `usageStatusBarModel.ts`；插入点很小                       |
+| PowerShell 7 集成终端        | `cwd-capture.ts`（-4）、`bash-shell-snapshot.ts`、`guarded/command.ts`、`integratedTerminalShells.ts`                                                                                          | 上游若重写 shell 探测链路会冲突；改完要跑 `systemService` / `exec` 相关测试                  |
+| 模型 Provider 定制           | `ProviderTemplatePicker.tsx`（-62）、`ProviderCardSections.tsx`（-12）                                                                                                                         | 与 NewAPI 联动，上游改 provider 卡片时需手工合                                               |
+| 侧栏 / 设置页插入点          | `WorkspaceSidebarFooter.tsx`（-7）、`WorkspaceSidebarFooterUsageSummary.tsx`（-26）、`SettingsPage.tsx`（-1）、`WelcomeScreen.tsx`（-1）、`settingsPageConfig.ts`（-6）                        | 上游频繁重构这两块（如 `project-sidebar/` 搬迁）；原则：**取上游结构，再把我们的插入点加回** |
+| Lark CLI 插件                | 无就地改写（纯新增目录 + 构建脚本登记）                                                                                                                                                        | 零冲突风险，可作为「新增优先」的样板                                                         |
+| 构建 / CI / 工程策略         | `package.json`（版本 + `verify:pre-push`）、`.husky/pre-push`、`.gitattributes`、`.oxfmtrc.json`、`scripts/dev-desktop-env.mjs`、`scripts/spawn-command.mjs`、`scripts/mise-toolchain-env.mjs` | 版本号与 `verify:pre-push` 每次都会冲突，解法固定（取上游版本号；pre-push 保留「不跑单测」） |
+| 架构门禁豁免                 | `architecture-policy.yaml`                                                                                                                                                                     | 纯追加清单，两侧都保留即可（rerere 最擅长的场景）                                            |
+| 其它零星                     | `localUsageEvidence.ts`、`zcodeAgentProcessManager.ts`、i18n 词条、若干测试文件                                                                                                                | 多为小规模适配                                                                               |
 
 > 重新生成完整清单（含新增文件）：
-> `git diff --numstat origin/main main` — 第三列即路径，第二列为 0 的是纯新增。
+> `git diff --numstat origin/upstream-mirror main` — 第三列即路径，第二列为 0 的是纯新增。
 
 ## 例行合并流程
 
@@ -158,14 +158,14 @@ git config --get rerere.enabled      # 应输出 true
 
 4. 解决冲突的通用规则：
 
-   | 冲突类型 | 处理方式 |
-   | --- | --- |
-   | 纯追加清单（`test-ids.ts`、`architecture-policy.yaml`、locale 词条） | 两侧都保留 |
-   | `package.json` 版本号 | 取上游版本号 |
-   | `package.json` 的 `verify:pre-push` | 保留本地「不跑单测」策略，同时吸收上游新增的静态检查 |
-   | 上游重构了插入点文件（侧栏、SettingsPage、`index.ts`） | 取上游结构，再把本地插入点加回 |
-   | 上游删除 / 搬迁了本地改过的文件 | 跟随上游搬迁（如 `project-sidebar/`），确认本地逻辑仍在 |
-   | 上游改了 `test-ids.ts` / `index.ts` 的导出链 | 检查 `@zcode/shared` 是否仍 re-export `test-ids.js`（曾因上游重写漏掉导致 NewAPI testid 全部 TS2305） |
+   | 冲突类型                                                             | 处理方式                                                                                              |
+   | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+   | 纯追加清单（`test-ids.ts`、`architecture-policy.yaml`、locale 词条） | 两侧都保留                                                                                            |
+   | `package.json` 版本号                                                | 取上游版本号                                                                                          |
+   | `package.json` 的 `verify:pre-push`                                  | 保留本地「不跑单测」策略，同时吸收上游新增的静态检查                                                  |
+   | 上游重构了插入点文件（侧栏、SettingsPage、`index.ts`）               | 取上游结构，再把本地插入点加回                                                                        |
+   | 上游删除 / 搬迁了本地改过的文件                                      | 跟随上游搬迁（如 `project-sidebar/`），确认本地逻辑仍在                                               |
+   | 上游改了 `test-ids.ts` / `index.ts` 的导出链                         | 检查 `@zcode/shared` 是否仍 re-export `test-ids.js`（曾因上游重写漏掉导致 NewAPI testid 全部 TS2305） |
 
 5. 验证（见下），提交合并，推送 `fork main`。
 
@@ -203,14 +203,14 @@ node scripts/licenses.mjs check
   显式列出 fork 测试文件；`pnpm test:unit` / `pnpm test` 指向它。
 - 新增 fork 测试时把文件加进该配置的 include 列表。
 
-当前状态（合并 4.0.0 并完成 2026-12-01 收尾后）：**28 个文件 / 396 用例通过、0 skip**（平台相关的
-`skipIf` 不计入 skip）。此前三处「待重写」已全部完成：
+当前状态（合并 4.0.0 并完成 2026-12-01 收尾后）：**31 个文件 / 425 用例通过、0 skip**（平台相关的
+`skipIf` 不计入 skip）。此前三处「待重写」已全部完成并重新登记进 `vitest.fork.config.ts`：
 
-| 文件 | 处理结果 |
-| --- | --- |
-| `packages/services/test/skillSyncService.test.ts` | 已按 data-sync 的 `importSkillsZipArchive` 新 API 重写 |
-| `packages/ui/test/skillsSection.test.ts`、`skillZipImportDialog.test.ts` | 已按当前 `SkillsSection`（含 data-sync 入口）与 `SkillZipImportDialog` 的结构重写 |
-| `packages/desktop/test/autoUpdaterReadyState.test.ts` | 已按 4.0 更新器装配重写：`initAutoUpdater` 统一 `await`、开发态 feed override 显式开启、Windows Authenticode 复查用模块 mock 隔离；原先 `it.skip` 的 14 个用例与 3 个只跑 darwin/linux 的参数化用例全部恢复 |
+| 文件                                                                     | 处理结果                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/services/test/skillSyncService.test.ts`                        | 删除已随 data-sync 下线的旧同步 API 用例，保留并修正 fork 的 ZIP 导入 6 个用例                                                                                                                              |
+| `packages/ui/test/skillsSection.test.ts`、`skillZipImportDialog.test.ts` | 已按当前 `SkillsSection`（含 data-sync 入口）与 `SkillZipImportDialog` 重写；弹窗测试改用 `react-dom/client` + `act`，不再依赖已移除的 `@testing-library/react`                                             |
+| `packages/desktop/test/autoUpdaterReadyState.test.ts`                    | 已按 4.0 更新器装配重写：`initAutoUpdater` 统一 `await`、开发态 feed override 显式开启、Windows Authenticode 复查用模块 mock 隔离；原先 `it.skip` 的 14 个用例与 3 个只跑 darwin/linux 的参数化用例全部恢复 |
 
 > `verify:pre-push` 保留 fork 的「不跑 App/工程单测」策略（单测在 `unit-tests.yml` 跑），
 > 但静态门禁与上游一致：工作区检查、E2E 远程目标清单、lint、过时文档措辞、schema、架构工具测试、

@@ -2136,6 +2136,8 @@ describe("autoUpdater ready state sync", () => {
   });
 
   it("检查结果已进入异步设置读取，确认安装后也不能改写锁定包", async () => {
+    // 与宿主平台无关：固定 darwin，避免 Linux CI 额外走包授权确认分支。
+    mockProcessPlatform("darwin");
     let finishSettings!: (value: { recentProjects: never[]; locale: "en-US" }) => void;
     const settings = new Promise<{ recentProjects: never[]; locale: "en-US" }>((resolve) => {
       finishSettings = resolve;
@@ -2161,6 +2163,7 @@ describe("autoUpdater ready state sync", () => {
   });
 
   it("下载 ready 事件先于下载 Promise 返回时，不提前发布可安装状态", async () => {
+    mockProcessPlatform("darwin");
     let finishDownload!: () => void;
     autoUpdaterMock.downloadUpdate.mockReturnValueOnce(
       new Promise<string[]>((resolve) => {
@@ -2224,6 +2227,7 @@ describe("autoUpdater ready state sync", () => {
   });
 
   it("挂起检查的迟到错误不触发安装恢复，真实原生错误仍受控重启", async () => {
+    mockProcessPlatform("darwin");
     let failCheck!: (error: Error) => void;
     autoUpdaterMock.checkForUpdates.mockReturnValueOnce(
       new Promise<void>((_resolve, reject) => {
@@ -2256,6 +2260,7 @@ describe("autoUpdater ready state sync", () => {
   it.each(["先可用后失败", "先失败后可用", "重复错误"] as const)(
     "交接后%s的原生错误受控重启一次，不能留下服务已清理的旧窗口",
     async (order) => {
+      mockProcessPlatform("darwin");
       const services = { hostAlive: true, remoteAlive: true };
       const onBeforeQuitAndInstall = vi.fn(() => {
         services.hostAlive = false;
@@ -2314,6 +2319,7 @@ describe("autoUpdater ready state sync", () => {
   });
 
   it("准备期间原生 staging 失败，清理完成后重启恢复服务而不留下失效窗口", async () => {
+    mockProcessPlatform("darwin");
     let finishPreparation!: () => void;
     const preparation = new Promise<void>((resolve) => {
       finishPreparation = resolve;

@@ -27,6 +27,7 @@ let activeWorkspacePath: string | null = "/tmp/workspace";
 let activeWorkspaceIdentity: string | undefined = "remote:ssh:dev:/tmp/workspace";
 let activeRemoteSessionId: string | undefined;
 let activeRemoteTarget: unknown;
+let activeDataSyncSourceServerId: string | null = null;
 let activeScopeFilter: "user" | "workspace" = "workspace";
 
 vi.mock("react", async () => {
@@ -58,36 +59,10 @@ vi.mock("react", async () => {
   };
 });
 
-vi.mock("lucide-react", () => ({
-  AlertTriangle: (props: Record<string, unknown>) => createElement("svg", props),
-  ChevronDown: (props: Record<string, unknown>) => createElement("svg", props),
-  ChevronDownIcon: (props: Record<string, unknown>) => createElement("svg", props),
-  ChevronRight: (props: Record<string, unknown>) => createElement("svg", props),
-  ChevronUpIcon: (props: Record<string, unknown>) => createElement("svg", props),
-  CheckIcon: (props: Record<string, unknown>) => createElement("svg", props),
-  Download: (props: Record<string, unknown>) => createElement("svg", props),
-  ExternalLink: (props: Record<string, unknown>) => createElement("svg", props),
-  FileArchive: (props: Record<string, unknown>) => createElement("svg", props),
-  Folder: (props: Record<string, unknown>) => createElement("svg", props),
-  Import: (props: Record<string, unknown>) => createElement("svg", props),
-  SquareArrowRightEnter: (props: Record<string, unknown>) => createElement("svg", props),
-  LayersPlus: (props: Record<string, unknown>) => createElement("svg", props),
-  Loader2: (props: Record<string, unknown>) => createElement("svg", props),
-  Loader2Icon: (props: Record<string, unknown>) => createElement("svg", props),
-  MinusIcon: (props: Record<string, unknown>) => createElement("svg", props),
-  MoreHorizontal: (props: Record<string, unknown>) => createElement("svg", props),
-  Plus: (props: Record<string, unknown>) => createElement("svg", props),
-  RefreshCcw: (props: Record<string, unknown>) => createElement("svg", props),
-  Cable: (props: Record<string, unknown>) => createElement("svg", props),
-  Search: (props: Record<string, unknown>) => createElement("svg", props),
-  Settings2: (props: Record<string, unknown>) => createElement("svg", props),
-  Trash2: (props: Record<string, unknown>) => createElement("svg", props),
-  UploadCloud: (props: Record<string, unknown>) => createElement("svg", props),
-  UserRound: (props: Record<string, unknown>) => createElement("svg", props),
-  WandSparkles: (props: Record<string, unknown>) => createElement("svg", props),
-  // 上游 3.17 的 SkillsSection 新增了 data-sync 入口与刷新图标；mock 需同步补上。
-  LayoutDashboard: (props: Record<string, unknown>) => createElement("svg", props),
-  RefreshCw: (props: Record<string, unknown>) => createElement("svg", props),
+// 上游 4.0 的 data-sync 入口会引用更多图标（Bot 等）；不逐个枚举，直接复用真实导出，
+// 避免上游新增图标时整份测试因 mock 缺字段失败。
+vi.mock("lucide-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("lucide-react")>()),
 }));
 
 vi.mock("@/components/ui/button.js", () => ({
@@ -279,6 +254,18 @@ vi.mock("@/hooks/usePlatform.js", () => ({
   }),
 }));
 
+// 上游 3.17 起远端同步入口由 data-sync 的 useSettingsDataSyncEntry 提供；
+// 这里只替换该 hook 的可用性判定，保留 shouldShowRemoteSyncActions 等纯规则。
+vi.mock("@/data-sync/ui/settingsEntry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/data-sync/ui/settingsEntry.js")>()),
+  useSettingsDataSyncEntry: ({ sourceServerId }: { sourceServerId?: string | null }) => ({
+    visible: Boolean(sourceServerId),
+    disabled: false,
+    open: vi.fn(),
+    dialog: null,
+  }),
+}));
+
 vi.mock("@/components/ui/toast.js", () => ({
   toast: vi.fn(),
 }));
@@ -395,6 +382,7 @@ async function renderSkillsSection() {
       workspaceIdentity: activeWorkspaceIdentity,
       remoteSessionId: activeRemoteSessionId,
       remoteTarget: activeRemoteTarget,
+      dataSyncSourceServerId: activeDataSyncSourceServerId,
       scopeFilter: activeScopeFilter,
       searchQuery: "",
       onCreateTask: onCreateTaskMock,
@@ -448,6 +436,7 @@ describe("SkillsSection", () => {
     activeWorkspaceIdentity = "remote:ssh:dev:/tmp/workspace";
     activeRemoteSessionId = undefined;
     activeRemoteTarget = undefined;
+    activeDataSyncSourceServerId = null;
     activeScopeFilter = "workspace";
     useStateCallCount = 0;
   });
@@ -480,6 +469,7 @@ describe("SkillsSection", () => {
       username: "alice",
       port: 22,
     };
+    activeDataSyncSourceServerId = "remote-session-1";
 
     const html = await renderSkillsSection();
 
@@ -496,6 +486,7 @@ describe("SkillsSection", () => {
       distro: "Ubuntu",
       user: "alice",
     };
+    activeDataSyncSourceServerId = "remote-session-wsl";
 
     const html = await renderSkillsSection();
 
@@ -529,6 +520,7 @@ describe("SkillsSection", () => {
       username: "alice",
       port: 22,
     };
+    activeDataSyncSourceServerId = "remote-session-1";
 
     await renderSkillsSection();
 

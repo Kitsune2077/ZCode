@@ -26,10 +26,7 @@ const forkTestFiles = [
   "packages/services/test/newApiSession.test.ts",
   "packages/services/test/opencodeNativeImport.test.ts",
   "packages/services/test/providerModelFetch.test.ts",
-  // TODO(fork): 上游 3.17 把技能同步重构为 data-sync 的 IDataSyncCategoryService，
-  // 原 skillSyncService 的候选/导入/导出 API 与其断言全部失效；
-  // 本 fork 的「本地 ZIP 导入」仍保留在 skillSyncService 上，但该测试需按新 API 重写后再启用。
-  // "packages/services/test/skillSyncService.test.ts",
+  "packages/services/test/skillSyncService.test.ts",
   "packages/services/test/skillZipArchive.test.ts",
   "packages/services/test/skillsService.test.ts",
   "packages/services/test/systemService.test.ts",
@@ -42,10 +39,8 @@ const forkTestFiles = [
   "packages/ui/test/newApiTokenErrorFeedback.test.ts",
   "packages/ui/test/settingsDataBaseDirControl.test.ts",
   "packages/ui/test/settingsUsageTabFallback.test.ts",
-  // TODO(fork): 上游 3.17 用 data-sync 入口替换了远端技能同步弹窗并移除了 @testing-library 依赖，
-  // 这两个 UI 测试需要按新组件结构（useSettingsDataSyncEntry + dataSync.dialog）重写。
-  // "packages/ui/test/skillZipImportDialog.test.ts",
-  // "packages/ui/test/skillsSection.test.ts",
+  "packages/ui/test/skillZipImportDialog.test.ts",
+  "packages/ui/test/skillsSection.test.ts",
   "packages/ui/test/usageStatusBarModel.test.ts",
   "packages/ui/test/v4ComposerToolbarRecovery.test.ts",
   // Release 说明附官方更新日志（scripts/ci/desktop-release-info.mjs 与 official-release-notes.mjs）。

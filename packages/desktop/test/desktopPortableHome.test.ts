@@ -173,11 +173,20 @@ test("resolvePortableDataDir: only an existing directory under a portable home c
   // 期望路径用 join 按宿主分隔符推导：假路径的拼接结果在 posix/Linux CI 上是 `/`。
   const expectedDataDir = join(exeDir, "data");
   // 非便携（null home）→ 约定不可用。
-  assert.equal(resolvePortableDataDir(null, () => true), null);
+  assert.equal(
+    resolvePortableDataDir(null, () => true),
+    null,
+  );
   // 目录存在 → 返回约定路径。
-  assert.equal(resolvePortableDataDir(exeDir, () => true), expectedDataDir);
+  assert.equal(
+    resolvePortableDataDir(exeDir, () => true),
+    expectedDataDir,
+  );
   // 不存在 / 同名文件（directoryExists 为 false）→ 维持便携默认。
-  assert.equal(resolvePortableDataDir(exeDir, () => false), null);
+  assert.equal(
+    resolvePortableDataDir(exeDir, () => false),
+    null,
+  );
 });
 
 test("resolvePortableDataDir: detects a real data directory on disk", () => {
@@ -225,7 +234,7 @@ test("ensurePortableHomeWritable accepts a writable dir and rejects a blocked pa
   try {
     assert.equal(ensurePortableHomeWritable(root), true);
 
-    // 鐢ㄤ竴涓櫘閫氭枃浠跺厖褰撶埗璺緞锛宮kdir 蹇呯劧澶辫触锛屾ā鎷熷彧璇讳粙璐ㄣ€?
+    // 用一个普通文件充当路径：mkdir 必然失败，模拟只读介质。
     const blocker = join(root, "blocker");
     writeFileSync(blocker, "not a dir");
     assert.equal(ensurePortableHomeWritable(blocker), false);
