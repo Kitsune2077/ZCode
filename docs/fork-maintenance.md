@@ -3,8 +3,9 @@
 本文档面向维护本 fork 的人（含 AI agent）：说明上游 ZCode 的更新如何合入、本地定制散落在哪些
 地方、以及新增定制时应当遵守什么纪律。
 
-- 上游：`zai-org/ZCode`（remote `origin`），约每周推一次 squash 快照（`chore: sync ZCode source`）。
-- 本 fork：`Kitsune2077/ZCode`（remote `fork`），私有 Gitea 为镜像推送目标（remote `gitea`）。
+- 上游：`zai-org/ZCode`（同步 workflow 里临时 remote `upstream`；`origin/upstream-mirror` 分支
+  始终镜像其 `main`），约每周推一次 squash 快照（`chore: sync ZCode source`）。
+- 本 fork：`Kitsune2077/ZCode`（remote `origin`），私有 Gitea 为镜像推送目标（remote `gitea`）。
 
 ## 为什么用 merge 而不是补丁
 
@@ -21,13 +22,16 @@
 ## 当前定制规模（随上游推进而变化，用命令重新统计）
 
 ```bash
-git fetch origin && git diff --name-status origin/main main   # 完整定制差异
+git fetch origin && git diff --name-status origin/upstream-mirror main   # 完整定制差异
 ```
 
-最近一次统计：**228 个文件有差异，其中 151 个是纯新增（删 0 行，永不冲突），77 个就地改写上游文件，
-就地改写总删除量约 560 行，删除 ≥20 行的「重度改写」仅 9 个。**
+最近一次统计（4.0.0 合并后，含 2026-12-01 的收尾修正）：**235 个文件有差异，其中 119 个是纯新增
+文件（永不冲突），116 个就地改写上游文件，就地改写总删除量约 366 行，删除 ≥20 行的
+「重度改写」仅 4 个。**
 
-历史上三次上游合并的冲突数：**14 → 13 → 1**。收敛原因是定制形态趋于「新增优先」，以及同步频率提高。
+历史上四次上游合并的冲突数：**14 → 13 → 1 → 35**。4.0.0 的 35 处里 29 处是 Office 文档插件
+（四个插件目录整体取上游，与上游逐字节一致），其余 6 处为 PowerShell 发现、便携数据根、
+cmd 显示名、Provider 模板选择器、exec 测试与 third-party inventory 的固定冲突点。
 
 ## 上游同步的四条机制
 
@@ -148,7 +152,8 @@ git config --get rerere.enabled      # 应输出 true
 3. 手工合并时：
 
    ```bash
-   git merge origin/main          # 冲突时逐个解决，遵循下表规则
+   git fetch upstream main      # 或 fetch origin/upstream-mirror
+   git merge upstream/main      # 冲突时逐个解决，遵循下表规则
    ```
 
 4. 解决冲突的通用规则：
@@ -177,6 +182,11 @@ pnpm run db:schema:check
 pnpm run test:architecture
 pnpm architecture:check --changed
 pnpm test:unit                                  # fork 自有单测（见下）
+# third-party 生成物：必须在 LF 工作区执行（WSL / macOS / Linux 均可）。
+# Windows 原生检出的 CRLF 会把 copied-components 的 sha256 算成 CRLF 内容，
+# 与 Linux CI / 上游生成结果不一致，表现为 inventory 大范围“无意义”变更。
+node scripts/licenses.mjs notices
+node scripts/licenses.mjs check
 ```
 
 推送后 CI（`unit-tests.yml`）会跑全量单测；绿了才算完成。
@@ -193,13 +203,18 @@ pnpm test:unit                                  # fork 自有单测（见下）
   显式列出 fork 测试文件；`pnpm test:unit` / `pnpm test` 指向它。
 - 新增 fork 测试时把文件加进该配置的 include 列表。
 
-当前状态（合并 3.17.1 后）：27 个文件 / 349 用例通过、21 个用例 skip。两处待重写：
+当前状态（合并 4.0.0 并完成 2026-12-01 收尾后）：**28 个文件 / 396 用例通过、0 skip**（平台相关的
+`skipIf` 不计入 skip）。此前三处「待重写」已全部完成：
 
-| 文件 | 原因 |
+| 文件 | 处理结果 |
 | --- | --- |
-| `packages/services/test/skillSyncService.test.ts` | 上游把技能同步重构为 data-sync 的 `IDataSyncCategoryService`，旧的候选/导入/导出 API 断言失效；fork 的 ZIP 导入仍在新服务的 `importSkillsZipArchive` 上，需按新 API 重写用例 |
-| `packages/ui/test/skillsSection.test.ts`、`skillZipImportDialog.test.ts` | 上游用 data-sync 入口替换了远端同步弹窗并移除 `@testing-library/react`，需按 `useSettingsDataSyncEntry` + `dataSync.dialog` 的新结构重写 |
-| `packages/desktop/test/autoUpdaterReadyState.test.ts` | 上游改了更新器装配（provider 选项、NSIS 签名钩子），16 个断言旧装配的用例已 `it.skip` 标注 |
+| `packages/services/test/skillSyncService.test.ts` | 已按 data-sync 的 `importSkillsZipArchive` 新 API 重写 |
+| `packages/ui/test/skillsSection.test.ts`、`skillZipImportDialog.test.ts` | 已按当前 `SkillsSection`（含 data-sync 入口）与 `SkillZipImportDialog` 的结构重写 |
+| `packages/desktop/test/autoUpdaterReadyState.test.ts` | 已按 4.0 更新器装配重写：`initAutoUpdater` 统一 `await`、开发态 feed override 显式开启、Windows Authenticode 复查用模块 mock 隔离；原先 `it.skip` 的 14 个用例与 3 个只跑 darwin/linux 的参数化用例全部恢复 |
+
+> `verify:pre-push` 保留 fork 的「不跑 App/工程单测」策略（单测在 `unit-tests.yml` 跑），
+> 但静态门禁与上游一致：工作区检查、E2E 远程目标清单、lint、过时文档措辞、schema、架构工具测试、
+> 变更架构检查。
 
 ## 新增定制时的纪律
 
