@@ -2,7 +2,7 @@
 // Windows 入口 shim 的构建、校验和隔离副本；规格见 docs/preinstalled-tools/windows-entry-shim.md。
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,6 +17,11 @@ const outputName = "zcode-preinstalled-entry-shim.exe";
 const BUILD_TIMEOUT_MS = 5 * 60_000;
 export const PREINSTALLED_ENTRY_SHIM_PROCESS_TIMEOUT_MS = 6 * 60_000;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+// Fork 定制的 MinGW 交叉构建清单：上游 CMakeLists.txt 强制 MSVC（保持原样、merge 零冲突），
+// Linux CI（Gitea build-desktop-win 交叉构建）用它 + 上游 shim.c 组装临时源目录编译。
+// 2026-12-07 run 94 实测：4.0.0 起 afterPack 强校验 shim，非 Windows 平台直接 skip 会让
+// 打包必然失败。
+const mingwCmakeLists = join(sourceRoot, "CMakeLists.mingw.txt");
 
 function argument(args, name) {
   const index = args.indexOf(name);
@@ -32,6 +37,7 @@ async function sourceDigest() {
   const hash = createHash("sha256");
   for (const path of [
     join(sourceRoot, "CMakeLists.txt"),
+    mingwCmakeLists,
     join(sourceRoot, "shim.c"),
     import.meta.filename,
   ]) {
@@ -88,6 +94,7 @@ function remaining(deadline) {
 /** 只装 Build Tools 时按 vswhere 查找 CMake；查询也属于同一个准备预算。 */
 async function resolveCmake(deadline) {
   if (process.env.CMAKE?.trim()) return process.env.CMAKE.trim();
+  if (platform() !== "win32") return "cmake"; // Linux 交叉构建：workflow 已用 apt 装好 cmake。
   const vswhere = join(
     process.env["ProgramFiles(x86)"] ?? "C:/Program Files (x86)",
     "Microsoft Visual Studio/Installer/vswhere.exe",
@@ -133,21 +140,39 @@ async function build(outputDir, targetArch, source, deadline) {
   try {
     const buildDir = join(work, "build");
     const builtDir = join(work, "out");
-    await runCmake(
-      command,
-      [
-        "-S",
-        sourceRoot,
-        "-B",
-        buildDir,
-        "-G",
-        "Visual Studio 17 2022",
-        "-A",
-        targetArch === "arm64" ? "ARM64" : "x64",
-        `-DZCODE_SHIM_OUTPUT_DIR=${builtDir.replaceAll("\\", "/")}`,
-      ],
-      deadline,
-    );
+    // Windows 原生：上游 CMakeLists + MSVC 生成器（上游语义不变）。
+    // Linux 交叉：把上游 shim.c 与 fork 的 CMakeLists.mingw.txt 组装进临时源目录，
+    // 按 CMAKE_SYSTEM_NAME=Windows + mingw-gcc 交叉编译（与 runtime-host 同款打法）。
+    let sourceDir = sourceRoot;
+    if (platform() !== "win32") {
+      await copyFile(join(sourceRoot, "shim.c"), join(work, "shim.c"));
+      await copyFile(mingwCmakeLists, join(work, "CMakeLists.txt"));
+      sourceDir = work;
+    }
+    const configureArgs =
+      platform() === "win32"
+        ? [
+            "-S",
+            sourceDir,
+            "-B",
+            buildDir,
+            "-G",
+            "Visual Studio 17 2022",
+            "-A",
+            targetArch === "arm64" ? "ARM64" : "x64",
+            `-DZCODE_SHIM_OUTPUT_DIR=${builtDir.replaceAll("\\", "/")}`,
+          ]
+        : [
+            "-S",
+            sourceDir,
+            "-B",
+            buildDir,
+            "-DCMAKE_SYSTEM_NAME=Windows",
+            `-DCMAKE_C_COMPILER=${process.env.ZCODE_WINDOWS_CC?.trim() || (targetArch === "arm64" ? "aarch64-w64-mingw32-gcc" : "x86_64-w64-mingw32-gcc")}`,
+            "-DCMAKE_BUILD_TYPE=Release",
+            `-DZCODE_SHIM_OUTPUT_DIR=${builtDir.replaceAll("\\", "/")}`,
+          ];
+    await runCmake(command, configureArgs, deadline);
     await runCmake(command, ["--build", buildDir, "--config", "Release"], deadline);
     const bytes = await readFile(join(builtDir, outputName));
     verifyPe(bytes, targetArch);
@@ -166,8 +191,11 @@ async function build(outputDir, targetArch, source, deadline) {
 }
 
 async function main(args) {
-  if (platform() !== "win32") {
-    console.log("[preinstalled-entry-shim] skip: Windows shim is built only on Windows");
+  // win32 = 上游原生 MSVC 构建；linux = fork 交叉构建（Gitea CI）。其余宿主不构建。
+  if (platform() !== "win32" && platform() !== "linux") {
+    console.log(
+      "[preinstalled-entry-shim] skip: Windows shim builds only on Windows (MSVC) or Linux (mingw cross)",
+    );
     return;
   }
   if (args.includes("--check") && args.includes("--ensure"))

@@ -1,0 +1,30 @@
+# Fork 定制的 MinGW 交叉构建清单（2026-12-07，Gitea Linux runner 交叉编译 Windows shim 用）。
+# 上游 CMakeLists.txt 强制 MSVC（`if(NOT MSVC) FATAL_ERROR`），保持原样不改动以维持
+# 与上游逐字节一致（merge 零冲突）；交叉构建由
+# packages/desktop/scripts/build-windows-preinstalled-entry-shim.mjs 把本文件与上游
+# shim.c 组装进临时目录后按它配置。
+# 语义对齐上游 MSVC 清单：UNICODE 入口、静态链接（shim 复制到预装 bin 目录后独立运行，
+# 不依赖目标机器的 VC++/MinGW 运行库）、输出目录由 ZCODE_SHIM_OUTPUT_DIR 控制。
+cmake_minimum_required(VERSION 3.21)
+
+project(zcode_preinstalled_entry_shim LANGUAGES C)
+
+if(NOT MINGW)
+  message(FATAL_ERROR "CMakeLists.mingw.txt is only for MinGW cross builds")
+endif()
+if(NOT DEFINED ZCODE_SHIM_OUTPUT_DIR)
+  message(FATAL_ERROR "Missing ZCODE_SHIM_OUTPUT_DIR")
+endif()
+
+add_executable(zcode-preinstalled-entry-shim shim.c)
+target_compile_definitions(zcode-preinstalled-entry-shim PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+# -O2 对齐上游 Release；-Werror 对齐上游 /WX。
+# -Wl,--no-insert-timestamp 对齐上游 /Brepro 的确定性意图（同源码产出相同字节，
+# 脚本的 build.json 按 SHA-256 判断是否复用）；个别老 binutils 不支持该选项时
+# 仅影响缓存命中，不影响产物正确性。
+target_compile_options(zcode-preinstalled-entry-shim PRIVATE -O2 -Wall -Wextra -Werror)
+target_link_options(zcode-preinstalled-entry-shim PRIVATE -static -static-libgcc -Wl,--no-insert-timestamp)
+set_target_properties(zcode-preinstalled-entry-shim PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${ZCODE_SHIM_OUTPUT_DIR}"
+  RUNTIME_OUTPUT_DIRECTORY_RELEASE "${ZCODE_SHIM_OUTPUT_DIR}"
+)

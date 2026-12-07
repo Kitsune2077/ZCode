@@ -105,6 +105,7 @@ UTF-8 编码的 JSON，由预装进程按安装记录中的入口定义生成：
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 源码     | `packages/desktop/native/windows-preinstalled-entry-shim/`：一份 C 源文件和 `CMakeLists.txt`。只依赖 Windows API，静态链接 C 运行库                                                                |
 | 构建     | `pnpm --filter @zcode/desktop prepare:preinstalled-entry-shim`。MSVC/CMake（Visual Studio 17 2022 生成器），与 native-search 编译 `ugrep.exe` 的方式相同。按 `ZCODE_TARGET_ARCH` 产出 x64 或 arm64 |
+| 交叉构建 | fork 定制：Linux CI（Gitea build-desktop-win）上用 `CMakeLists.mingw.txt`（fork 自有文件，上游 `CMakeLists.txt` 保持强制 MSVC 原样）+ `x86_64-w64-mingw32-gcc` 交叉编译；脚本把上游 `shim.c` 与该清单组装进临时源目录构建，产物走同样的 PE/SHA-256 校验。4.0.0 起 afterPack 强校验 shim 存在，非 Windows 平台不能 skip（run 94 实测） |
 | 开发产物 | `packages/desktop/bundled-tools/win32-<arch>/preinstalled-entry-shim/zcode-preinstalled-entry-shim.exe`（已被 gitignore）。Windows 本地准备运行资源时自动构建                                      |
 | 打包位置 | `resources/preinstalled-entry-shim/zcode-preinstalled-entry-shim.exe`。每个安装包只带自己架构的 shim                                                                                               |
 | 签名     | 与浏览器导入辅助程序相同：electron-builder 钩子显式签名，并校验签名者与 App 主程序一致                                                                                                             |
