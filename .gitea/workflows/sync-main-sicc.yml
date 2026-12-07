@@ -1,6 +1,10 @@
 # 把 Gitea 的 main 自动 merge 进 main-sicc（私有部署定制分支）。
 #
-# 触发：Gitea 的 main 每次 push（即 GitHub 侧 sync-gitea 推送到达，或手动 push）。
+# 触发：Gitea 的 main 每次 push（即手动 push 到达时），外加周一/三/五 13:00 的
+# schedule 兜底。schedule 不可省：mirror-from-github 用内置任务令牌快进 main，
+# 这类 push 事件出于防递归语义不会触发其它工作流的 on:push（2026-12-07 实测
+# main-sicc 因此停更 20 天、构建一直出旧版本）——push 触发只覆盖人工推送链路，
+# mirror 快进链路只能靠 schedule 在 mirror（12:30）完成后主动补一次。
 # 全程只访问 Gitea 自身的 origin，不碰外网——Gitea runner 在国内网络环境，
 # 任何需要 github.com 的步骤都不可靠（旧 mirror-from-github.yml 即因此废弃）。
 #
@@ -16,6 +20,10 @@ on:
   push:
     branches:
       - main
+  # mirror-from-github 周一/三/五 12:30 快进 main，但其内置令牌 push 不触发
+  # on:push；错后 30 分钟兜底一次（已同步时上方 is-ancestor 检查直接跳过）。
+  schedule:
+    - cron: "0 13 * * 1,3,5"
   workflow_dispatch:
 
 permissions:
