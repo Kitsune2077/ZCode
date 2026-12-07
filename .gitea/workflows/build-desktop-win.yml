@@ -15,7 +15,12 @@
 # 构建期工具（winCodeSign/rcedit、NSIS、nsis-resources）、npm registry 全部指到
 # npmmirror，与 unit-tests.yml 的 ELECTRON_MIRROR 修复同一思路。
 #
-# 触发：推 v* tag，或手动 workflow_dispatch（可指定已有 tag 发布 Release）。
+# 触发：推 v* tag，或手动 workflow_dispatch（可指定已有 tag 发布 Release），外加
+# 周一/三/五 13:40 的 schedule——mirror(12:30) → sync-main-sicc(13:00) → 本工作流
+# 错峰接力，把「fork main 前进 → main-sicc 构建发布」整条链闭环。内置任务令牌的
+# push/dispatch 都不能触发其它工作流（on:push 防递归、dispatch API 403，2026-12-07
+# 实测），schedule 是唯一不依赖人工的接力方式；schedule 触发时 gate 门禁会在
+# main-sicc 相对最近一次成功构建无新提交时直接跳过，不空烧 35 分钟构建。
 # 不发布时产物以 workflow artifacts 形式保留，可在 Gitea 的 Actions 运行页下载。
 #
 # 资源要求：磁盘 ≥20GB（node_modules + win-unpacked + 缓存）、内存 ≥8GB。
@@ -35,6 +40,10 @@ on:
   push:
     tags:
       - "v*"
+  schedule:
+    # 实例时区 13:40，周一/三/五；与 mirror-from-github 的 "30 12 * * 1,3,5"、
+    # sync-main-sicc 的 "0 13 * * 1,3,5" 保持错峰接力。
+    - cron: "40 13 * * 1,3,5"
 
 # Release 需要写权限；其余步骤只要读。
 permissions:
@@ -46,8 +55,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    name: Skip schedule build when main-sicc unchanged
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    outputs:
+      # 'true' = schedule 触发且 main-sicc 相对最近一次成功构建无变化 → 跳过构建。
+      skip: ${{ steps.decide.outputs.skip }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main-sicc
+          fetch-depth: 1
+
+      - name: Setup Node (npmmirror 镜像)
+        # 与 build/release job 同款：镜像直下 Node（数秒），供 Decide 步骤解析 JSON。
+        env:
+          NODE_VERSION: 24.14.0
+          NODE_DIST_MIRROR: https://npmmirror.com/mirrors/node
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/node-v${NODE_VERSION}-linux-x64"
+          mkdir -p "$dest"
+          curl -fsSL --retry 3 --connect-timeout 15 \
+            "$NODE_DIST_MIRROR/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
+            -o "$RUNNER_TEMP/node.tar.gz"
+          tar -xzf "$RUNNER_TEMP/node.tar.gz" -C "$dest" --strip-components=1
+          echo "$dest/bin" >> "$GITHUB_PATH"
+          "$dest/bin/node" --version
+
+      - name: Decide skip
+        env:
+          JOB_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 只有 schedule 触发需要门禁；手动/tag 触发无条件构建。
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "event=${{ github.event_name }}，无需门禁"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          head_sha=$(git rev-parse HEAD)
+          api="${GITHUB_API_URL:-${GITHUB_SERVER_URL%/}/api/v1}"
+          # 最近一次本工作流在 main-sicc 上成功完成的运行；API 不可用/解析失败时
+          # fail-open（照常构建）——多构建一次只是浪费 runner，漏构建才是事故。
+          last_ok=$(curl -s -m 20 -H "Authorization: token $JOB_TOKEN" \
+            "$api/repos/$GITHUB_REPOSITORY/actions/runs?limit=40" \
+            | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{let hits=[];try{hits=JSON.parse(d).workflow_runs||[]}catch{};const hit=hits.find(r=>r.status==="completed"&&r.conclusion==="success"&&r.head_branch==="main-sicc"&&(r.path||"").startsWith("build-desktop-win"));process.stdout.write(hit?hit.head_sha:"")})' || true)
+          if [ -n "$last_ok" ] && [ "$last_ok" = "$head_sha" ]; then
+            echo "main-sicc 仍在最近一次成功构建的提交上（$head_sha），跳过本次 schedule 构建"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main-sicc($head_sha) 相对最近一次成功构建有变化（last_ok=${last_ok:-无}），继续构建"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Windows x64 (cross-build on Linux)
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
 
@@ -75,6 +146,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # schedule 事件固定跑在默认分支（main）上，但本工作流构建的是 main-sicc；
+          # 手动/tag 触发保持原 ref。release job 的 checkout 同理。
+          ref: ${{ github.event_name == 'schedule' && 'main-sicc' || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -235,8 +310,10 @@ jobs:
   release:
     name: Publish release (Gitea API)
     needs: build
-    # tag 推送，或手动指定 release_tag 时才发布；否则只留 workflow artifacts。
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    # tag 推送、手动指定 release_tag，或 schedule 接力构建时发布；否则只留 artifacts。
+    # schedule 由 gate 门禁保证"main-sicc 有新提交才走到这里"，不会重复发同一版本。
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -244,6 +321,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # schedule 事件在默认分支（main）上触发，脚本与版本号都要取 main-sicc 的。
+          ref: ${{ github.event_name == 'schedule' && 'main-sicc' || github.ref }}
 
       - name: Setup Node (npmmirror 镜像)
         # 与 build job 同因：actions/setup-node 从 github.com 拉 Node 分发包，
@@ -306,6 +386,11 @@ jobs:
           api="${GITHUB_API_URL:-${GITHUB_SERVER_URL%/}/api/v1}"
           repo="$GITHUB_REPOSITORY"
           tag="${{ inputs.release_tag || github.ref_name }}"
+          # schedule 接力构建没有 release_tag 输入、ref 是分支名：按 main-sicc 的
+          # package.json 版本发布（v<version>），与上游发版命名一致。
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            tag="v$(node -p "require('./package.json').version")"
+          fi
           auth="Authorization: token $GITEA_TOKEN"
 
           # 按 tag 查 Release：已存在则复用，否则创建（body 用 node 做 JSON 转义）。
@@ -353,10 +438,13 @@ jobs:
             echo "已上传 $name"
           done
 
-          # 说明文件随每次构建刷新。
+          # 说明与名称随每次构建刷新：复用旧 Release 时 name 可能停留在旧版本
+          # （v4.0.0 Release 曾长期显示 "ZCode 3.18.2"），一并修正。
           notes=$(node -e '
             const fs = require("node:fs");
+            const pkg = require("./package.json");
             process.stdout.write(JSON.stringify({
+              name: `ZCode ${pkg.version}`,
               body: fs.readFileSync("release-notes.md", "utf8"),
             }));
           ')

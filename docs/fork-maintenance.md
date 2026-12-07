@@ -62,11 +62,13 @@ Gitea 不做上游合并——两个远端各自合并会产生两个内容相�
     （new-api.mysicc.cc / iam OAuth 域与上游改动的交叉点仍需按既有 merge 语义取舍）；
     **冲突交人工是刻意设计**：blind 自动取舍（`-X ours/theirs`）会静默选错私有定制语义；
   - 已同步（main 是 main-sicc 祖先）时跳过；
-  - **合并成功后自动触发构建**：以内置令牌调用 `build-desktop-win.yml` 的
-    workflow_dispatch（`ref=main-sicc`、`release_tag=v<package.json 版本>`），并轮询
-    runs 列表确认运行真的产生；未产生则本运行变红提示手动触发。这验证了
-    「内置令牌能否跨工作流触发」——不能（未观察到新运行）时改走 schedule 兜底
-    方案，不留静默断档；
+  - **构建接力不在本工作流做**：内置令牌不能跨工作流触发——`on:push` 防递归、
+    workflow dispatch API 用任务令牌实测 **403**（2026-12-07 run 88，曾尝试合并后
+    dispatch 构建并轮询验证，红跑暴露后撤除）。接力交给 `build-desktop-win.yml`
+    的**周一/三/五 13:40 schedule**（mirror 12:30 → sync 13:00 → build 13:40 错峰）；
+    schedule 构建由其 gate 门禁保证「main-sicc 相对最近一次成功构建有新提交才真正
+    构建」，并按 `v<package.json 版本>` 自动发布/更新 Release（含修正 Release 名称）。
+    接力窗口之外需要立刻出包时手动 dispatch `build-desktop-win.yml` 即可；
   - 曾评估"GitHub Actions 推送 Gitea"的反向方案，因 **Gitea 服务器只有 IPv6 且可达性
     差**（GitHub runner 无法连接）而否决。
 - **凭据**：Gitea 侧用内置任务令牌（`secrets.GITEA_TOKEN`，权限由 workflow 的

@@ -5,8 +5,8 @@
 # 这类 push 事件出于防递归语义不会触发其它工作流的 on:push（2026-12-07 实测
 # main-sicc 因此停更 20 天、构建一直出旧版本）——push 触发只覆盖人工推送链路，
 # mirror 快进链路只能靠 schedule 在 mirror（12:30）完成后主动补一次。
-# 合并成功后会用内置令牌 dispatch build-desktop-win.yml（release_tag=v<版本>）
-# 并轮询验证运行产生，实现"fork main 前进 → Gitea 构建发布"全自动；
+# 合并成功的构建接力交给 build-desktop-win.yml 的周一/三/五 13:40 schedule
+# （内置令牌不能跨工作流触发：on:push 防递归、dispatch API 实测 403）；
 # 只有合并冲突仍需人工（自动取舍会选错私有定制语义）。
 # 全程只访问 Gitea 自身的 origin，不碰外网——Gitea runner 在国内网络环境，
 # 任何需要 github.com 的步骤都不可靠（旧 mirror-from-github.yml 即因此废弃）。
@@ -84,37 +84,11 @@ jobs:
               exit 1
             fi
             echo "已合并 main -> main-sicc（$(git rev-parse --short HEAD)）"
-
-            # 合并成功 → 自动触发 Windows 构建（含按 package.json 版本发布 Release），
-            # 不留“同步了但没人构建”的断档。dispatch 后轮询 runs 列表确认运行真的产生：
-            # 若内置令牌不允许跨工作流触发，这里变红提示手动触发，而不是静默丢构建。
-            version=$(grep -m1 '"version"' package.json | sed -E 's/.*"version": "([^"]+)".*/\1/')
-            merged_sha=$(git rev-parse HEAD)
-            api="${GITHUB_API_URL:-${GITHUB_SERVER_URL%/}/api/v1}"
-            http=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
-              -H "Authorization: token $JOB_TOKEN" -H "Content-Type: application/json" \
-              -d "{\"ref\":\"main-sicc\",\"inputs\":{\"release_tag\":\"v${version}\"}}" \
-              "$api/repos/$GITHUB_REPOSITORY/actions/workflows/build-desktop-win.yml/dispatches")
-            echo "dispatch build-desktop-win(release_tag=v$version) HTTP $http"
-            case "$http" in
-              200|201|204) ;;
-              *) echo "::error::构建触发请求失败（HTTP $http）"; exit 1 ;;
-            esac
-
-            found=""
-            for attempt in 1 2 3 4 5 6 7 8 9; do
-              sleep 10
-              hit=$(curl -s -H "Authorization: token $JOB_TOKEN" \
-                "$api/repos/$GITHUB_REPOSITORY/actions/runs?limit=10" \
-                | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);const hit=(j.workflow_runs||[]).find(r=>r.head_branch==="main-sicc"&&r.head_sha===process.argv[1]&&(r.path||"").startsWith("build-desktop-win"));process.stdout.write(hit?"yes":"no")}catch{process.stdout.write("no")}})' "$merged_sha")
-              echo "[verify $attempt] main-sicc@$merged_sha 构建运行: $hit"
-              if [ "$hit" = "yes" ]; then found=1; break; fi
-            done
-            if [ -z "$found" ]; then
-              echo "::error::dispatch 返回 HTTP $http 但 90 秒内未见新构建运行——内置令牌大概率不能跨工作流触发，请手动触发 build-desktop-win.yml"
-              exit 1
-            fi
-            echo "已自动触发 main-sicc 构建与发布（release_tag=v$version）"
+            # 构建与发布由 build-desktop-win.yml 的周一/三/五 13:40 schedule 接力
+            # （其 gate 门禁：main-sicc 相对最近一次成功构建无新提交则整条跳过）。
+            # 内置令牌不能跨工作流触发——on:push 防递归、workflow dispatch API 用
+            # 任务令牌实测 403（2026-12-07 run 88）——所以这里不主动 dispatch；
+            # 接力窗口之外需要立刻出包时，请手动 dispatch build-desktop-win.yml。
             exit 0
           fi
 
