@@ -19,11 +19,14 @@ endif()
 add_executable(zcode-preinstalled-entry-shim shim.c)
 target_compile_definitions(zcode-preinstalled-entry-shim PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 # -O2 对齐上游 Release；-Werror 对齐上游 /WX。
+# -municode：shim 入口是 wmain（MSVC 控制台程序原生支持），mingw 的 CRT 默认找 main，
+# 缺 -municode 时会拉进 GUI stub 并报 undefined reference to `WinMain`
+# （2026-12-07 run 101 实测）；编译与链接两侧都要带。
 # -Wl,--no-insert-timestamp 对齐上游 /Brepro 的确定性意图（同源码产出相同字节，
 # 脚本的 build.json 按 SHA-256 判断是否复用）；个别老 binutils 不支持该选项时
 # 仅影响缓存命中，不影响产物正确性。
-target_compile_options(zcode-preinstalled-entry-shim PRIVATE -O2 -Wall -Wextra -Werror)
-target_link_options(zcode-preinstalled-entry-shim PRIVATE -static -static-libgcc -Wl,--no-insert-timestamp)
+target_compile_options(zcode-preinstalled-entry-shim PRIVATE -O2 -Wall -Wextra -Werror -municode)
+target_link_options(zcode-preinstalled-entry-shim PRIVATE -static -static-libgcc -Wl,--no-insert-timestamp -municode)
 set_target_properties(zcode-preinstalled-entry-shim PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${ZCODE_SHIM_OUTPUT_DIR}"
   RUNTIME_OUTPUT_DIRECTORY_RELEASE "${ZCODE_SHIM_OUTPUT_DIR}"
