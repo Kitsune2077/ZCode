@@ -10,8 +10,7 @@ import { isRealComputerUseProducerInstalled } from "./computer-use-producer.mjs"
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = resolve(scriptDir, "..");
-// 统一传字面量 "pnpm"：runCommand 会优先用 npm_execpath 复用当前 pnpm 入口，
-// 绕开 Windows 子进程 cmd 对 pnpm.cmd/pnpm.exe 的 PATH 字面量解析（详见 spawn-command.mjs）。
+// 用裸 `pnpm`：runCommand 在 Windows 上对它开 shell，由 cmd.exe 解析 .cmd shim 或独立 pnpm.exe。
 const pnpmCommand = "pnpm";
 const target = getTargetPlatform();
 const nativeSearchReleasePlan = resolveNativeSearchReleasePlan({

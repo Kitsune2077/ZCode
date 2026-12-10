@@ -15,8 +15,8 @@ import { getTargetPlatform } from "./target-platform.mjs";
 const desktopRoot = resolve(import.meta.dirname, "..");
 const target = getTargetPlatform();
 const bundledToolsRoot = join(desktopRoot, "bundled-tools", target.key);
-// 统一传字面量 "pnpm"：runCommand 会优先用 npm_execpath 复用当前 pnpm 入口，
-// 绕开 Windows 子进程 cmd 对 pnpm.cmd/pnpm.exe 的 PATH 字面量解析（详见 spawn-command.mjs）。
+// 用裸 `pnpm`：runCommand 在 Windows 上对它开 shell，由 cmd.exe 解析 .cmd shim 或独立 pnpm.exe；
+// 写死 `pnpm.cmd` 会让只装了 pnpm.exe 的机器在 pre-dev 补资源时找不到命令。
 const pnpmCommand = "pnpm";
 const nativeSearchReleasePlan = resolveNativeSearchReleasePlan({
   platform: target.os,
@@ -78,7 +78,10 @@ const REQUIRED_LOCAL_RUNTIME_ASSETS = [
         {
           label: "Windows runtime host",
           script: "prepare:windows-runtime-host",
-          isReady: () => isRuntimeHostReady(join(bundledToolsRoot, "runtime-host"), target.arch),
+          isReady: () =>
+            isRuntimeHostReady(join(bundledToolsRoot, "runtime-host"), target.arch, {
+              withUpdateSignature: true,
+            }),
         },
       ]
     : []),

@@ -15,6 +15,11 @@ if (requestedEnv !== "test" && requestedEnv !== "production") {
 }
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// 修复原因：Windows 上写死 `pnpm.cmd` 时，只装了独立 pnpm.exe（没有 .cmd shim，如部分 nvm 发行版）
+// 的机器会报“pnpm.cmd 不是内部或外部命令”，dev:desktop 直接退出码 1。run() 在 Windows 上
+// 已经 shell:true，cmd.exe 会按 PATHEXT 解析裸 `pnpm`，.exe 和 .cmd 两种安装都能找到。
+// fork 另有 resolvePnpmInvocation()（npm_execpath 优先）；此常量用于其无 npm_execpath 时的回退路径。
+const pnpmCommand = "pnpm";
 // Computer Use Helper 只由真实 producer 提供；开源占位包下不构建 Helper、不注入 Helper 环境。
 // 见 docs/desktop/computer-use-producer-detection.md。
 const hasComputerUseProducer = isRealComputerUseProducerInstalled({
@@ -73,9 +78,10 @@ async function resolveComputerUseDevEnv() {
 function resolvePnpmInvocation() {
   const execPath = process.env.npm_execpath?.trim();
   if (!execPath) {
-    // 直接 `node scripts/dev-desktop-env.mjs` 调用时没有 npm_execpath，退回 PATH 解析。
+    // 直接 `node scripts/dev-desktop-env.mjs` 调用时没有 npm_execpath，退回 PATH 解析：
+    // Windows 经 cmd.exe 按 PATHEXT 解析裸 `pnpm`（.cmd shim 或独立 .exe 都能找到）。
     return {
-      command: process.platform === "win32" ? "pnpm.cmd" : "pnpm",
+      command: pnpmCommand,
       args: [],
       shell: process.platform === "win32",
     };
@@ -115,7 +121,8 @@ function run(command, args, options = {}) {
         process.execPath,
       ),
       stdio: "inherit",
-      // Windows .cmd/.bat executables (pnpm.cmd, npm.cmd, etc.) require shell: true
+      // Windows 上由 cmd.exe 按 PATHEXT 解析 pnpm（.cmd shim 或独立 .exe）；Node 不经 shell 起不了 .cmd。
+      // 用 useShell 而不是直接判断平台：resolvePnpmInvocation() 对 .exe 入口显式传 shell:false。
       shell: useShell,
     });
 
