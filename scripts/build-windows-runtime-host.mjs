@@ -79,6 +79,37 @@ function run(args) {
   });
 }
 
+// fork 定制：mingw-w64 的 libwintrust 缺 Win10 引入的 CryptCATAdmin*（*2 后缀）导出
+// （MSVC wintrust.lib 有），交叉构建 zcode-update-signature 会 undefined reference
+// （2026-12-10 run 111 实测）。这里用 dlltool 生成只含缺失符号的补充导入库，
+// 交给 CMakeLists 的 ZCODE_MINGW_WINTRUST_COMPAT 分支接在系统库之后链接。
+// 符号在 Win10+ 的 wintrust.dll 中真实存在，只是 mingw 导入库没导出它们。
+async function ensureMingwWintrustCompat(work, compiler) {
+  const defPath = join(work, "wintrust-compat.def");
+  const libPath = join(work, "libwintrust-compat.a");
+  await writeFile(
+    defPath,
+    [
+      "LIBRARY wintrust.dll",
+      "EXPORTS",
+      "  CryptCATAdminAcquireContext2",
+      "  CryptCATAdminCalcHashFromFileHandle2",
+      "",
+    ].join("\n"),
+  );
+  // dlltool 名称跟随编译器前缀：x86_64-w64-mingw32-g++ → x86_64-w64-mingw32-dlltool。
+  const dlltool =
+    process.env.ZCODE_WINDOWS_DLLTOOL?.trim() ||
+    `${compiler.replace(/-(g\+\+|gcc|clang\+\+|clang)$/u, "")}-dlltool`;
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(dlltool, ["-d", defPath, "-l", libPath], { stdio: "inherit" });
+    child.once("error", reject);
+    child.once("exit", (code) =>
+      code === 0 ? resolveRun(libPath) : reject(new Error(`dlltool failed: ${code}`)),
+    );
+  });
+}
+
 export async function isRuntimeHostReady(outputDir, arch, { withUpdateSignature = false } = {}) {
   try {
     const manifest = JSON.parse(await readFile(join(outputDir, "build.json"), "utf8"));
@@ -102,7 +133,16 @@ export async function buildRuntimeHost({ arch, outputDir, withUpdateSignature = 
   const manifest = await buildSourceDigests(withUpdateSignature);
   const work = await mkdtemp(join(tmpdir(), "zcode-runtime-host-"));
   try {
-    await run(["-S", source, "-B", work, ...plan.configureArgs, "-DCMAKE_BUILD_TYPE=Release"]);
+    const configureArgs = [...plan.configureArgs, "-DCMAKE_BUILD_TYPE=Release"];
+    if (withUpdateSignature && process.platform !== "win32") {
+      // 交叉构建：补 mingw 导入库缺失的 wintrust 导出（见 ensureMingwWintrustCompat）。
+      const compiler =
+        process.env.ZCODE_WINDOWS_CXX?.trim() ||
+        (arch === "arm64" ? "aarch64-w64-mingw32-clang++" : "x86_64-w64-mingw32-g++");
+      const compatLib = await ensureMingwWintrustCompat(work, compiler);
+      configureArgs.push(`-DZCODE_MINGW_WINTRUST_COMPAT=${compatLib}`);
+    }
+    await run(["-S", source, "-B", work, ...configureArgs]);
     await run([
       "--build",
       work,

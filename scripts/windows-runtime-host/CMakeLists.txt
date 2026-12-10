@@ -17,3 +17,11 @@ foreach(target zcode-runtime-host zcode-runtime-host-acceptance zcode-installer-
     target_link_options(${target} PRIVATE -municode -static)
   endif()
 endforeach()
+
+# fork 定制：mingw-w64 的 libwintrust 缺 Win10 引入的 CryptCATAdmin*（*2 后缀）导出
+# （MSVC 的 wintrust.lib 有），交叉构建 update-signature 会 undefined reference
+# （2026-12-10 run 111 实测）。由 build-windows-runtime-host.mjs 用 dlltool 现场生成
+# 只含缺失符号的补充导入库，经 ZCODE_MINGW_WINTRUST_COMPAT 传入，接在系统库之后链接。
+if(NOT MSVC AND DEFINED ZCODE_MINGW_WINTRUST_COMPAT)
+  target_link_libraries(zcode-update-signature PRIVATE "${ZCODE_MINGW_WINTRUST_COMPAT}")
+endif()
