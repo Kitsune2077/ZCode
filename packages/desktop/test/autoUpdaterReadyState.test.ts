@@ -14,10 +14,14 @@ const { loggerErrorMock, loggerInfoMock, loggerWarnMock, readFileMock, spawnMock
   },
 );
 
-// 上游 4.0 在 win32 安装前新增 Authenticode 复查（verifyWindowsAuthenticodeSignature）。
-// 单测不该真的启动 powershell.exe；默认返回「签名有效」，个别用例可覆盖。
-const { verifyWindowsAuthenticodeSignatureMock } = vi.hoisted(() => ({
-  verifyWindowsAuthenticodeSignatureMock: vi.fn(async () => null as string | null),
+// 上游 4.2 起 win32 安装前的验签由 native helper + PowerShell 回退组成
+// （readWindowsAuthenticodeSignature）。单测不该真的启动 powershell.exe；
+// native helper 的 execFile 在测试里必然失败，回退查询默认返回「签名有效」。
+const { readWindowsAuthenticodeSignatureMock } = vi.hoisted(() => ({
+  readWindowsAuthenticodeSignatureMock: vi.fn(async () => ({
+    status: 0,
+    subject: "CN=ZCode Test",
+  })),
 }));
 
 const originalPlatform = process.platform;
@@ -98,7 +102,7 @@ autoUpdaterMock.downloadedUpdateHelper = null;
 // 上游 3.17 起有默认导入用法（`import cp from "node:child_process"`），mock 需要提供 default。
 // execFile 必须异步回调，否则等待它的 Promise 会一直挂着（表现为用例 30s 超时）。
 // 以错误回调表示 sudo 探测不可用，让 Linux 安装流程走包授权确认分支；Windows Authenticode
-// 复查已由 verifyWindowsAuthenticodeSignatureMock 单独隔离。
+// 复查已由 readWindowsAuthenticodeSignatureMock 单独隔离。
 const execFileMock = vi.fn(
   (
     _file: string,
@@ -201,7 +205,8 @@ vi.mock("node:fs/promises", async (importOriginal) => ({
 // 签名复查走真实 PowerShell 会依赖测试机；真实语义由 powershell-command 的独立测试覆盖，
 // 这里只关心安装入口的装配与顺序。
 vi.mock("../scripts/powershell-command.mjs", () => ({
-  verifyWindowsAuthenticodeSignature: verifyWindowsAuthenticodeSignatureMock,
+  readWindowsAuthenticodeSignature: readWindowsAuthenticodeSignatureMock,
+  verifyWindowsAuthenticodeSignature: vi.fn(async () => null),
 }));
 
 // Bugfix: 这里之前把模块路径写死成开发者本机绝对路径，换一台机器跑单测就会直接找不到模块。
@@ -297,8 +302,11 @@ describe("autoUpdater ready state sync", () => {
     delete process.env["ZCODE_AUTO_UPDATE_DEV_VERSION"];
     readFileMock.mockReset();
     readFileMock.mockRejectedValue(new Error("missing update config"));
-    verifyWindowsAuthenticodeSignatureMock.mockReset();
-    verifyWindowsAuthenticodeSignatureMock.mockResolvedValue(null);
+    readWindowsAuthenticodeSignatureMock.mockReset();
+    readWindowsAuthenticodeSignatureMock.mockResolvedValue({
+      status: 0,
+      subject: "CN=ZCode Test",
+    });
   });
 
   it("Preview 禁用更新器时不注册 IPC、事件或启动检查", async () => {
@@ -711,7 +719,7 @@ describe("autoUpdater ready state sync", () => {
     });
   });
 
-  it("冷启动恢复的待安装状态被点击时不会执行退出准备而是重新 staging", async () => {
+  it("冷启动恢复的待安装状态被点击时先确认 pending 再重新 staging", async () => {
     mockProcessPlatform("darwin");
     appMock.getVersion.mockReturnValue("3.5.0");
     const onBeforeQuitAndInstall = vi.fn();
@@ -733,18 +741,25 @@ describe("autoUpdater ready state sync", () => {
       settingService: settingServiceMock,
       onBeforeQuitAndInstall,
     });
+    // 等启动检查收口，确保点击触发的是新的确认检查而不是复用启动检查。
+    await vi.waitFor(() => expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(1));
 
     const quitAndInstallHandler = ipcMainHandle.mock.calls.find(
       ([channel]: [string, unknown]) => channel === PlatformChannels.QuitAndInstallUpdate,
     )?.[1] as (() => Promise<void>) | undefined;
-    await quitAndInstallHandler?.();
+    // 上游 4.2：pending 只证明「曾经下载完成」，安装前必须用 manifest 确认仍有效。
+    // 确认完成前安装不可准入，必须 reject，避免 renderer 误以为安装已接管。
+    await expect(quitAndInstallHandler?.()).rejects.toThrow(
+      "Update is not ready to install: confirming pending update version=3.6.4",
+    );
 
-    // Bugfix: 从 pending release notes 恢复出的 ready 没有当前进程内的
-    // Squirrel.Mac staging 上下文，不能执行退出准备。用户点击时应先恢复为
-    // 可下载更新并重新 downloadUpdate，等真实 update-downloaded 后再允许安装。
     expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
     expect(autoUpdaterMock.quitAndInstall).not.toHaveBeenCalled();
-    expect(autoUpdaterMock.downloadUpdate).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(autoUpdaterMock.checkForUpdates).toHaveBeenCalledTimes(2));
+
+    // manifest 仍提供该版本：清掉伪 ready，进入可下载更新并重新 staging。
+    autoUpdaterMock.emit("update-available", { version: "3.6.4" });
+    await vi.waitFor(() => expect(autoUpdaterMock.downloadUpdate).toHaveBeenCalledTimes(1));
     expect(getAutoUpdaterState()).toMatchObject({
       kind: "update-available",
       version: "3.6.4",
@@ -1964,7 +1979,13 @@ describe("autoUpdater ready state sync", () => {
       for (const listener of appListeners.get("before-quit") ?? []) {
         listener(event);
       }
-      await install();
+      // 上游 4.2：win32 打包态的重复 IPC 安装请求必须 reject，避免 renderer 误以为
+      // 已进入新的验签/安装流程；其它平台仍然静默去重。
+      if (platform === "win32") {
+        await expect(install()).rejects.toThrow("Update verification is already in progress");
+      } else {
+        await install();
+      }
 
       expect(event.preventDefault).not.toHaveBeenCalled();
       expect(onBeforeQuitAndInstall).toHaveBeenCalledOnce();
@@ -2020,7 +2041,7 @@ describe("autoUpdater ready state sync", () => {
     },
   );
 
-  // 上游 4.0 的 NSIS 签名复查已由 verifyWindowsAuthenticodeSignatureMock 隔离，
+  // 上游 4.2 的 NSIS 签名复查已由 readWindowsAuthenticodeSignatureMock 隔离，
   // win32 与 darwin/linux 走同一套安装交接语义。
   it.each(["darwin", "linux", "win32"] as const)(
     "%s 服务清理后锁定目标，迟到新版本事件与重复入口不会放弃或重入安装",
@@ -2054,7 +2075,11 @@ describe("autoUpdater ready state sync", () => {
       module.requestAutoUpdateCheckWithoutWindow();
       const event = { preventDefault: vi.fn() };
       for (const listener of appListeners.get("before-quit") ?? []) listener(event);
-      await install();
+      if (platform === "win32") {
+        await expect(install()).rejects.toThrow("Update verification is already in progress");
+      } else {
+        await install();
+      }
       finishPreparation();
       await firstInstall;
       expect(module.getAutoUpdaterState()).toMatchObject({

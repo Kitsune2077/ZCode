@@ -1094,7 +1094,7 @@ body`,
     ).toBe(false);
   });
 
-  it("description 超过 1024 字符会产出 error 并跳过", async () => {
+  it("description 超过 1024 字符会截断并保留为 warning", async () => {
     const home = makeTempHome();
     const workspacePath = join(home, "workspace");
     const longDescription = "a".repeat(1100);
@@ -1111,10 +1111,15 @@ body`,
     const service = await createSkillsServiceInEnv(home, { isDesktopRuntime: true });
     const result = await service.list({ workspacePath, provider: "glm" });
 
-    expect(result.skills).toEqual([]);
-    expect(
-      result.diagnostics.some((diagnostic) => diagnostic.code === "skill_description_too_long"),
-    ).toBe(true);
+    // 上游 4.2 起与 NodeSkillAdapter 对齐：第三方 skill 的超长 description
+    // 不再跳过整个技能，而是截断到上限并保留加载，诊断降级为 warning。
+    expect(result.skills).toHaveLength(1);
+    expect(result.skills[0]?.description).toBe(longDescription.slice(0, 1024));
+    const diagnostic = result.diagnostics.find(
+      (item) => item.code === "skill_description_too_long",
+    );
+    expect(diagnostic?.severity).toBe("warning");
+    expect(diagnostic?.message).toContain("truncated");
   });
 
   it("未识别的 frontmatter key 不产出 warning 且 skill 仍可用", async () => {
