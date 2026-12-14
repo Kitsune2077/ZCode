@@ -112,7 +112,15 @@ function resolveLarkCliProvenance() {
 // 通用随包工具 provenance：读取 bundled-tools/<platform>/<dir>/<meta> 的版本与来源。
 function resolveBundledToolProvenance(dirName, metaFile) {
   const platformKey = `${process.platform}-${process.arch}`;
-  const metaPath = join(rootDir, "packages", "desktop", "bundled-tools", platformKey, dirName, metaFile);
+  const metaPath = join(
+    rootDir,
+    "packages",
+    "desktop",
+    "bundled-tools",
+    platformKey,
+    dirName,
+    metaFile,
+  );
   if (!existsSync(metaPath)) return null;
   try {
     return readJson(metaPath);
@@ -259,10 +267,15 @@ export function buildReleaseNotes({ commit, infos, officialNotes = null, runUrl 
   lines.push("### 说明");
   lines.push("");
   lines.push("- 构建身份：`production`（`ZCODE_ENV=production`），版本取自根 `package.json`。");
-  lines.push(
-    "- **未签名**：Windows 首次运行需在 SmartScreen 选「仍要运行」；macOS 需手动去隔离后打开：" +
-      "`sudo xattr -rd com.apple.quarantine /Applications/ZCode.app`。",
-  );
+  lines.push("- **未签名**：Windows 首次运行需在 SmartScreen 选「仍要运行」。");
+  // macOS 提示只在本次确有 macOS 产物时出现：Windows-only 发版（macOS 补建前）
+  // 不应指导用户去隔离一个不存在的 App。
+  if (infos.some((info) => info.os === "mac")) {
+    lines.push(
+      "- macOS 版未签名：首次打开需手动去隔离后运行：" +
+        "`sudo xattr -rd com.apple.quarantine /Applications/ZCode.app`。",
+    );
+  }
   lines.push(
     "- Windows 便携 ZIP：解压到任意目录后直接双击 `ZCode.exe` 即可运行，无需安装、不写注册表。" +
       "数据默认保存在 exe 同目录的 `.zcode` 下（拷走整个目录即迁移配置）；" +

@@ -21,11 +21,37 @@
 
 手动输入：
 
-| 输入                    | 默认  | 作用                                         |
-| ----------------------- | ----- | -------------------------------------------- |
-| `release_tag`           | 空    | 发布目标 tag；留空则只产出 artifacts         |
-| `lark_cli_version`      | 空    | 钉死内置飞书 CLI 版本；留空跟随 npm latest   |
-| `include_remote_assets` | false | 是否一并构建远端工作区预编译资源（mock-cdn） |
+| 输入                    | 默认  | 作用                                                        |
+| ----------------------- | ----- | ----------------------------------------------------------- |
+| `release_tag`           | 空    | 发布目标 tag；留空则只产出 artifacts                        |
+| `lark_cli_version`      | 空    | 钉死内置飞书 CLI 版本；留空跟随 npm latest                  |
+| `include_remote_assets` | false | 是否一并构建远端工作区预编译资源（mock-cdn）                |
+| `platforms`             | all   | 构建平台集：`all` / `macos` / `windows-linux`（见下节补建） |
+
+## 发版前提与平台补建
+
+`release` job 用 `always()` 在矩阵结束后执行，但**只有 Windows 是发版前提**（fork 的主分发平台）：
+Windows 成功即创建/更新 Release，Linux / macOS 成功则一并上传；任一矩阵腿失败/取消都不再跳过
+发版。2026-12-11 的 4.2 构建即因 macOS runner 未获分配（job 15 分钟内未执行任何 step 后被
+cancelled），Windows/Linux 虽然成功却没有产出任何 Release。
+
+| `platforms`             | 构建      | 发版行为                                                                  |
+| ----------------------- | --------- | ------------------------------------------------------------------------- |
+| `all`（默认，tag push） | 三平台    | Windows 成功即发版；Linux/macOS 成功则一并上传，缺失只告警                |
+| `macos`                 | 仅 macOS  | **附加模式**：要求 Release 已存在，上传 DMG，并用已有 build-info 重建说明 |
+| `windows-linux`         | Win+Linux | 附加模式：要求 Release 已存在；Windows 成功即上传并重建说明               |
+
+补建 macOS（runner 容量恢复后）：
+
+```bash
+gh workflow run build-desktop.yml -R Kitsune2077/ZCode --ref main \
+  -f release_tag=v4.2.0 -f platforms=macos
+```
+
+- 附加模式不会创建 Release；目标 Release 不存在时直接报错，避免把单个平台的产物发成“完整版本”。
+- Release 里没有 Windows build-info（改造前创建的旧 Release）时，补建只附加产物、不重写说明，
+  并给出 warning。
+- macOS job 未获分配时整条 run 仍标红（失败可见），但 Release 与其它平台产物照常产出。
 
 ## 矩阵与产物目标
 
@@ -38,8 +64,8 @@
 产物目标由 `packages/desktop/electron-builder.config.js` 决定，矩阵只选择平台与架构。
 macOS arm64 使用 `macos-15`（Apple Silicon；`macos-14` 在当前 GitHub 配置下报
 "not supported"）。未配置签名证书时产物为未签名 `.dmg` / `.zip`，首次打开会触发
-Gatekeeper 提示；签名与公证见文末「后续可扩展」。Intel macOS 需要 `macos-13`，
-workflow 里保留了注释掉的条目。
+Gatekeeper 提示；签名与公证见文末「后续可扩展」。Intel macOS 需要 `macos-13`；
+矩阵条目集中在 `scripts/ci/desktop-build-matrix.mjs`，需要时在那里追加。
 
 ### 便携 ZIP
 
@@ -82,7 +108,8 @@ Windows 的 `zip` target 与 `nsis` 并列输出，zip 内就是 `win-unpacked` 
 每个产物的 sha256 与大小、内置飞书 CLI 的版本与来源 URL 与归档摘要、是否包含远端资源。
 
 Release job 用 `render` 汇总成说明正文（平台/架构/产物/大小/SHA256 表格 + 说明段落），
-并把安装包与 `.blockmap` 一起挂到 Release（blockmap 供 electron-updater 增量更新）。
+并把安装包、`.blockmap` 与 `build-info-*.json` 一起挂到 Release（blockmap 供 electron-updater
+增量更新；build-info 供 `platforms=macos` 等补建运行合并已有平台元数据、重建完整说明）。
 
 ### 官方更新日志
 
@@ -124,11 +151,14 @@ Release job 用 `render` 汇总成说明正文（平台/架构/产物/大小/SHA
 
 - 已本地实测：`collect`（识别主产物、便携包与 blockmap、计算 sha256、读取飞书 CLI 来源）、
   `render`（表格与说明生成）、workflow YAML 可被 `yaml` 解析且矩阵/env/步骤结构正确。
-- **CI 实测**：Windows / Linux 矩阵已成功产出（2026-11-17 的 Build desktop installers 运行成功）；
-  首次运行暴露的 artifact 嵌套问题已修复。
-- **macOS arm64**：矩阵项使用 `macos-15`，本次改动后尚未在 Actions 实跑；2026-11 曾因 hosted
-  runner 容量不足（"The job was not acquired by Runner of type hosted"）临时停用，恢复后若再次
-  排队失败需重新评估。未签名 `.dmg` / `.zip` 首次打开需手动去隔离（预期行为，不是失败）。
+- **CI 实测**：三平台矩阵均已成功产出（2026-12-01 的运行：Windows / Linux / macOS 全部成功，
+  并完成发版）；首次运行暴露的 artifact 嵌套问题已修复。2026-12-11 的 4.2 构建只有 macOS
+  因 runner 未获分配被取消，本改造后不再阻塞发版。
+- **macOS arm64**：矩阵项使用 `macos-15`，2026-12-01 实测成功（约 18 分钟产出 `.dmg` + `.zip`）。
+  2026-12-11 的 4.2 构建中该 job 在 15 分钟内**没有执行任何 step** 后被 cancelled（无日志 blob），
+  属于 hosted runner 未获分配（容量问题），不是构建脚本失败。现在 macOS 失败不再阻塞发版，
+  容量恢复后用 `platforms=macos` + 同一 `release_tag` 补建即可。未签名 `.dmg` / `.zip`
+  首次打开需手动去隔离（预期行为，不是失败）。
 - **其它未实测风险**：workflow 整体仍建议先手动 `workflow_dispatch` 验证。最可能的失败点：
   1. Linux 的 `rpm` / `pacman` 目标：已安装 `rpm`、`fakeroot`、`libarchive-tools`，但上游工具链要求可能更多；
      若仍失败，可考虑把这两个目标改为按需构建（需要改 electron-builder 配置，属产品决策）。

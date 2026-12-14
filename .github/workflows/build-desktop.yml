@@ -24,6 +24,15 @@ on:
         required: false
         default: false
         type: boolean
+      platforms:
+        description: 构建平台集；macos / windows-linux 用于补建缺失平台（需配合 release_tag）
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - macos
+          - windows-linux
   push:
     tags:
       - "v*"
@@ -38,50 +47,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 平台矩阵由 platforms 输入决定（all / macos / windows-linux）。矩阵必须在 job
+  # 启动前确定，所以放到独立 resolve job：脚本输出 JSON，build 用 fromJSON 展开。
+  resolve:
+    name: Resolve platform matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      platforms: ${{ steps.matrix.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve platforms
+        id: matrix
+        env:
+          # tag push 没有 inputs，脚本按 all 处理。
+          PLATFORMS: ${{ inputs.platforms }}
+        run: node scripts/ci/desktop-build-matrix.mjs >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.label }}
+    needs: resolve
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       # 单平台失败不能拖垮其它平台：Linux 的 rpm/pacman 与 macOS 的签名最容易出环境问题。
       fail-fast: false
-      matrix:
-        include:
-          # 3.18 起 Windows 构建需要 CMake + MSVC 生成 Runtime Host；windows-latest
-          # 在 2026 的镜像里没有可用 VS 实例（CMake: could not find any instance of
-          # Visual Studio），固定 windows-2022（自带 VS 2022）避免构建环境漂移。
-          - runner: windows-2022
-            label: Windows x64
-            target_os: win
-            arch: x64
-            # Windows runner 上 bsdtar 解 .tar.xz 需要外部 xz，缺失时会直接失败（本地亦如此），
-            # 因此默认跳过远端资产；需要时用 include_remote_assets 覆盖。
-            skip_by_default: "1"
-            skip_when_included: "0"
-          # macOS arm64：macos-15 为 Apple Silicon runner（macos-14 在当前 GitHub
-          # 配置下报 "not supported"）。2026-11 曾因 hosted runner 容量不足临时停用；
-          # 容量恢复后恢复该矩阵项。产物为未签名的 .dmg + .zip，首次打开会触发
-          # Gatekeeper 提示（预期行为，签名/公证见 docs 的后续可扩展）。
-          - runner: macos-15
-            label: macOS arm64
-            target_os: mac
-            arch: arm64
-            skip_by_default: "0"
-            skip_when_included: "0"
-          # Intel macOS 需换 macos-13（arm64 runner 交叉产出 x64 的 dmg 依赖 prebuild 齐全，
-          # 未在本仓库验证）：
-          # - runner: macos-13
-          #   label: macOS x64
-          #   target_os: mac
-          #   arch: x64
-          #   skip_by_default: "0"
-          #   skip_when_included: "0"
-          - runner: ubuntu-22.04
-            label: Linux x64
-            target_os: linux
-            arch: x64
-            skip_by_default: "0"
-            skip_when_included: "0"
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
 
     env:
       # 与 mise.toml 的 env 段一致：Electron runtime 走镜像源，避免直连 GitHub 拉 140MB+。
@@ -203,13 +195,22 @@ jobs:
 
   release:
     name: Publish release
-    needs: build
+    needs: [resolve, build]
     # tag 推送，或手动指定 release_tag 时才发布；否则只留 workflow artifacts。
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+    #
+    # always()：矩阵里任何一条腿失败/取消（典型是 macOS hosted runner 未获分配）
+    # 都不能跳过发版——只有 Windows 是发版前提，其余平台成功则一并上传。
+    # !cancelled()：手动取消整条 run 时不发版。
+    # 对齐 zed-zhcn-portable 的「主平台不阻塞 macOS」策略；补建缺失平台用
+    # platforms=macos + 同一 release_tag（说明见 docs/ci-desktop-installers.md）。
+    if: ${{ always() && !cancelled() && needs.resolve.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PLATFORMS: ${{ needs.resolve.outputs.platforms }}
 
     steps:
       - uses: actions/checkout@v4
@@ -228,10 +229,8 @@ jobs:
 
       - name: Flatten artifacts
         # upload-artifact 会保留「本次所有上传路径的公共祖先」之下的目录结构：
-        # 上传项里既有 packages/desktop/dist/*.exe 又有仓库根的 build-info.json，
-        # 公共祖先就是工作区根，于是安装包落进了 release-assets/packages/desktop/dist/。
-        # 之前这里直接对顶层做 find，结果只看到 build-info.json，被 "! -name '*.json'" 过滤后
-        # 判定为「没有可发布的产物」。先摊平，让后续 find / render / gh 都用稳定文件名。
+        # 之前安装包会落进 release-assets/packages/desktop/dist/，顶层只看得到
+        # build-info.json。先摊平，让后续 find / render / gh 都用稳定文件名。
         run: |
           set -euo pipefail
           mkdir -p release-flat
@@ -246,7 +245,82 @@ jobs:
           echo "摊平后的资产："
           find release-flat -maxdepth 1 -type f -printf '  %f\n' | sort
 
+      - name: Verify release prerequisites
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.release_tag || github.ref_name }}"
+          echo "platforms=$PLATFORMS tag=$tag"
+
+          # 发版前提：fork 的主分发平台是 Windows。Linux / macOS 是增强项：
+          # 缺失只告警，不再阻塞 Release（2026-12-11 的 4.2 构建即因 macOS
+          # runner 未获分配而没有任何 Release）。
+          case "$PLATFORMS" in
+            all|windows-linux)
+              if [ ! -f release-flat/build-info-win-x64.json ]; then
+                echo "::error::Windows 产物缺失（build-info-win-x64.json），拒绝发版"
+                exit 1
+              fi
+              ;;
+            macos)
+              if [ ! -f release-flat/build-info-mac-arm64.json ]; then
+                echo "::error::macOS 产物缺失（build-info-mac-arm64.json），无法补建"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::未知 PLATFORMS=$PLATFORMS"
+              exit 1
+              ;;
+          esac
+
+          if [ "$PLATFORMS" != "all" ]; then
+            # 附加模式：只往既有 Release 补产物，绝不创建新 Release。
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              echo "::error::platforms=$PLATFORMS 为附加模式，但 Release $tag 不存在；请先用 platforms=all 发版"
+              exit 1
+            fi
+          else
+            for info in build-info-linux-x64.json build-info-mac-arm64.json; do
+              if [ ! -f "release-flat/$info" ]; then
+                echo "::warning::缺少 $info：本次 Release 不含对应平台产物（可用 platforms 补建）"
+              fi
+            done
+          fi
+
+      - name: Merge stored platform metadata
+        id: merge
+        if: needs.resolve.outputs.platforms != 'all'
+        # 补建只构建一个平台；把 Release 里已有的其它平台 build-info 合并进
+        # release-flat，render 才能重建完整表格。当前运行自己的 build-info 优先，
+        # 不能用旧资产覆盖本次新产物。
+        run: |
+          set -euo pipefail
+          tag="${{ inputs.release_tag || github.ref_name }}"
+          mkdir -p release-meta
+          # 改造前的 Release 没有 build-info 资产：下载失败按“无既有元数据”处理。
+          gh release download "$tag" --pattern 'build-info-*.json' --dir release-meta --clobber || true
+          for f in release-meta/build-info-*.json; do
+            [ -f "$f" ] || continue
+            base="$(basename "$f")"
+            if [ -f "release-flat/$base" ]; then
+              echo "keep current-run $base"
+            else
+              cp "$f" "release-flat/$base"
+            fi
+          done
+          if [ -f release-flat/build-info-win-x64.json ]; then
+            echo "has_windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_windows=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Warn when release notes cannot be rebuilt
+        if: needs.resolve.outputs.platforms != 'all' && steps.merge.outputs.has_windows != 'true'
+        run: |
+          echo "::warning::Release 里没有 Windows build-info（改造前创建的旧 Release），无法重建完整说明；本次只附加产物，不改写 Release 说明"
+
       - name: Render release notes
+        if: needs.resolve.outputs.platforms == 'all' || steps.merge.outputs.has_windows == 'true'
         run: |
           node scripts/ci/desktop-release-info.mjs render \
             --info-dir release-flat \
@@ -254,16 +328,15 @@ jobs:
           cat release-notes.md
 
       - name: Publish to GitHub Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="${{ inputs.release_tag || github.ref_name }}"
           version=$(node -p "require('./package.json').version")
 
-          # 安装包与 blockmap 一起上传，供 electron-updater 做增量更新。
+          # 安装包、blockmap 与 build-info 一起上传：blockmap 供 electron-updater
+          # 增量更新；build-info 供后续 platforms=macos 等补建运行合并平台元数据。
           mapfile -t files < <(find release-flat -maxdepth 1 -type f \
-            ! -name '*.json' ! -name 'release-notes.md' | sort)
+            ! -name 'release-notes.md' | sort)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::没有可发布的产物"
             exit 1
@@ -272,15 +345,45 @@ jobs:
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "${files[@]}" --clobber
-            gh release edit "$tag" --notes-file release-notes.md
-          elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            # 只有本次重建了说明才改写，避免用不完整表格覆盖既有 Release。
+            if [ -f release-notes.md ]; then
+              gh release edit "$tag" --notes-file release-notes.md
+            fi
+          elif [ "$PLATFORMS" = "all" ] && git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
             # tag 已存在：直接为它建 Release，不传 --target（那会尝试重新创建 tag）。
             gh release create "$tag" "${files[@]}" \
               --title "ZCode $version" \
               --notes-file release-notes.md
-          else
+          elif [ "$PLATFORMS" = "all" ]; then
             gh release create "$tag" "${files[@]}" \
               --title "ZCode $version" \
               --notes-file release-notes.md \
               --target "$GITHUB_SHA"
+          else
+            # 前置校验已要求附加模式必须有既有 Release；走到这里说明并发删除或权限异常。
+            echo "::error::Release $tag 不存在，附加模式不能创建"
+            exit 1
           fi
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## 发布结果（$PLATFORMS）"
+            echo
+            echo "- 目标 tag：\`${{ inputs.release_tag || github.ref_name }}\`"
+            echo "- 本次平台：$PLATFORMS"
+            echo "- 产物："
+            found=no
+            for f in release-flat/*; do
+              [ -f "$f" ] || continue
+              found=yes
+              echo "  - \`$(basename "$f")\`"
+            done
+            if [ "$found" = no ]; then
+              echo "  - （无）"
+            fi
+            if [ "$PLATFORMS" = "all" ] && [ ! -f release-flat/build-info-mac-arm64.json ]; then
+              echo "- **macOS 未完成**（runner 未获分配或构建失败）：用 \`platforms=macos\` + 同一 \`release_tag\` 重跑补建。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

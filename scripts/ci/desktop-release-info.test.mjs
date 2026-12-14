@@ -79,7 +79,10 @@ describe("fetchOfficialReleaseNotes", () => {
 
     const found = await fetchOfficialReleaseNotes("4.0.0", { fetch: fetchImpl });
 
-    expect(found).toEqual({ notes: "- 新功能 A\n\n- 修复 B", source: "官方 update manifest（stable 通道）" });
+    expect(found).toEqual({
+      notes: "- 新功能 A\n\n- 修复 B",
+      source: "官方 update manifest（stable 通道）",
+    });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0][0].href).toBe(
       "https://zcode.z.ai/api/v1/releases/electron/manifest?platform=windows-x86_64&channel=1",
@@ -176,5 +179,46 @@ describe("buildReleaseNotes 官方更新日志一节", () => {
 
   it("未传官方说明时同样省略该节", () => {
     expect(buildReleaseNotes(base)).not.toContain("官方更新日志");
+  });
+});
+
+describe("buildReleaseNotes 平台说明", () => {
+  const macInfo = {
+    ...buildInfo,
+    arch: "arm64",
+    artifacts: [
+      {
+        form: "磁盘映像",
+        kind: "installer",
+        name: "ZCode-4.0.0-arm64.dmg",
+        sha256: "c".repeat(64),
+        sizeBytes: 120 * 1024 * 1024,
+      },
+    ],
+    os: "mac",
+  };
+
+  it("有 macOS 产物时才给去隔离提示，并列出 macOS 行", () => {
+    const content = buildReleaseNotes({
+      commit: buildInfo.commit,
+      infos: [buildInfo, macInfo],
+      runUrl: null,
+    });
+
+    expect(content).toContain("| macOS | arm64 |");
+    expect(content).toContain("com.apple.quarantine");
+    expect(content).toContain("Windows 首次运行需在 SmartScreen");
+  });
+
+  it("只有 Windows（macOS 未完成）时不出现 macOS 操作提示", () => {
+    const content = buildReleaseNotes({
+      commit: buildInfo.commit,
+      infos: [buildInfo],
+      runUrl: null,
+    });
+
+    expect(content).not.toContain("| macOS |");
+    expect(content).not.toContain("com.apple.quarantine");
+    expect(content).toContain("Windows 首次运行需在 SmartScreen");
   });
 });

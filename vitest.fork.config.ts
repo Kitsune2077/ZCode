@@ -45,6 +45,8 @@ const forkTestFiles = [
   "packages/ui/test/v4ComposerToolbarRecovery.test.ts",
   // Release 说明附官方更新日志（scripts/ci/desktop-release-info.mjs 与 official-release-notes.mjs）。
   "scripts/ci/desktop-release-info.test.mjs",
+  // build-desktop.yml 的平台矩阵（platforms 输入 → strategy.matrix）。
+  "scripts/ci/desktop-build-matrix.test.mjs",
 ];
 
 export default defineConfig({
